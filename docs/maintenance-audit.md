@@ -39,6 +39,8 @@ The working app already included the local API, workspace launcher, lockfile, an
 
 The draft pull request records the actual check results and links to the Actions runs. GitHub account settings stay as audit findings for review.
 
+The first clean runs exposed a prompt path test that depended on the host platform and a Windows SQLite build that needed an earlier Visual Studio toolchain. The prompt now uses the input path’s format, and Windows verification uses the Windows Server 2022 runner. [GitHub runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
 ## Remaining boundaries
 
 Explorer drafts live in the browser. Live model calls, microphone behavior, firmware-backed Wokwi runs, and real hardware connections require their own verification. Incremental model streaming, disk-backed editing, full-project graph layout, and hardware adapters remain future work.

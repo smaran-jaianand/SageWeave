@@ -114,16 +114,19 @@ test('builds grounded prompts without exposing the absolute project path', () =>
       sources: [{ file: 'src/utils.ts', startLine: 1, endLine: 1 }],
     }],
   }
-  const grounded = buildGroundedChat({
-    rootPath: 'C:\\work\\sample-project',
-    question: 'What does greet do?',
-    audienceLevel: 'senior',
-    history: [],
-    bundle,
-  })
+  for (const rootPath of ['C:\\work\\sample-project', '/work/sample-project']) {
+    const grounded = buildGroundedChat({
+      rootPath,
+      question: 'What does greet do?',
+      audienceLevel: 'senior',
+      history: [],
+      bundle,
+    })
 
-  assert.match(grounded.system, /SOURCE src\/utils\.ts:1-1/)
-  assert.doesNotMatch(grounded.system, /C:\\work/)
-  assert.deepEqual(grounded.messages.at(-1), { role: 'user', content: 'What does greet do?' })
+    assert.match(grounded.system, /project "sample-project"/)
+    assert.match(grounded.system, /SOURCE src\/utils\.ts:1-1/)
+    assert.ok(!grounded.system.includes(rootPath))
+    assert.deepEqual(grounded.messages.at(-1), { role: 'user', content: 'What does greet do?' })
+  }
   assert.match(retrievalOnlyAnswer('greet', bundle), /src\/utils\.ts:1-1/)
 })

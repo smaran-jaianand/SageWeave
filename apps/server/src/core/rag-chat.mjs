@@ -51,7 +51,8 @@ function uniqueSources(sources) {
 }
 
 export function buildGroundedChat({ rootPath, question, history, bundle, audienceLevel = 'mid', selection }) {
-  const projectName = path.basename(rootPath)
+  const projectPath = path.posix.isAbsolute(rootPath) ? path.posix : path.win32
+  const projectName = projectPath.basename(rootPath) || 'local project'
   const audience = safeAudience(audienceLevel)
   const contextSections = []
 
