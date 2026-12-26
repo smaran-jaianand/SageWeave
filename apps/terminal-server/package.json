@@ -9,6 +9,6 @@
     "dev":   "node --watch index.mjs"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   }
 }

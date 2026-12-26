@@ -8,6 +8,9 @@ export default defineConfig({
       '@': new URL('./src', import.meta.url).pathname,
     },
   },
+  optimizeDeps: {
+    include: ['react-markdown', 'remark-gfm'],
+  },
   server: {
     port: 5173,
     open: true,

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, type KeyboardEvent } from 'react'
-import { Mic, MicOff, Send, Square, Paperclip, Code2, Zap } from 'lucide-react'
+import { Mic, MicOff, Send, Square, Code2, Zap } from 'lucide-react'
 import { useVoice } from '@/hooks/useVoice'
 import type { CodeSelection } from '@/types/chat'
 
@@ -28,7 +28,7 @@ export function ChatInput({
   activeSelection,
   onClearSelection,
   disabled = false,
-  placeholder = 'Ask a question about the codebase… (Enter to send, Shift+Enter for newline)',
+  placeholder = 'Ask a question about the codebase…',
 }: ChatInputProps) {
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -70,20 +70,18 @@ export function ChatInput({
   const displayValue = voiceState === 'listening' ? interimText : text
 
   return (
-    <div className="border-t-2 border-ink bg-paper">
+    <div className="shrink-0 border-t border-outline bg-paper-bright px-3 py-3 sm:px-5">
+      <div className="mx-auto max-w-4xl">
       {/* Active selection indicator */}
       {activeSelection && (
-        <div className="flex items-center gap-2 px-4 py-2 border-b border-ink/30 bg-paper-dim">
+        <div className="mb-2 flex items-center gap-2 rounded border border-outline bg-paper-dim px-3 py-2">
           <Code2 size={12} strokeWidth={2} className="text-accent-blue flex-shrink-0" />
-          <span className="font-mono text-[11px] text-accent-blue font-semibold">
+          <span className="min-w-0 truncate font-mono text-[11px] font-semibold text-accent-blue">
             {activeSelection.file}:{activeSelection.startLine}–{activeSelection.endLine}
-          </span>
-          <span className="font-mono text-[10px] text-ink-muted flex-1 truncate">
-            — asking in context of selection
           </span>
           <button
             onClick={onClearSelection}
-            className="font-mono text-[10px] text-ink-muted hover:text-ink uppercase tracking-widest"
+            className="ml-auto shrink-0 text-xs text-ink-muted hover:text-ink"
           >
             ✕ clear
           </button>
@@ -92,10 +90,7 @@ export function ChatInput({
 
       {/* Quick prompts (shown before first message) */}
       {showQuick && (
-        <div className="flex items-center gap-2 px-4 py-2.5 border-b border-ink/20 overflow-x-auto">
-          <span className="font-mono text-[9px] uppercase tracking-widest text-ink-muted flex-shrink-0 mr-1">
-            Try:
-          </span>
+        <div className="mb-2 flex items-center gap-2 overflow-x-auto py-1">
           {QUICK_PROMPTS.map(({ icon: Icon, label }) => (
             <button
               key={label}
@@ -104,8 +99,8 @@ export function ChatInput({
                 setShowQuick(false)
                 textareaRef.current?.focus()
               }}
-              className="flex items-center gap-1.5 px-2.5 py-1 border border-ink/30 hover:border-ink
-                font-mono text-[10px] text-ink-dim hover:text-ink hover:bg-paper-dim
+              className="flex items-center gap-1.5 rounded-full border border-outline px-2.5 py-1
+                text-xs text-ink-dim hover:text-ink hover:bg-paper-dim
                 transition-colors flex-shrink-0 whitespace-nowrap"
             >
               <Icon size={10} strokeWidth={2} />
@@ -116,12 +111,13 @@ export function ChatInput({
       )}
 
       {/* Main input row */}
-      <div className="flex items-end gap-0">
+      <div className="flex items-end gap-2 rounded-lg border border-outline bg-paper p-2 shadow-sm focus-within:border-accent-blue">
         {/* Textarea */}
-        <div className="flex-1 relative">
+        <div className="relative min-w-0 flex-1">
           <textarea
             ref={textareaRef}
             id="chat-input"
+            aria-label="Ask a question about the codebase"
             value={displayValue}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={handleKey}
@@ -135,18 +131,18 @@ export function ChatInput({
             disabled={disabled || voiceState === 'processing'}
             rows={1}
             className={`
-              w-full px-4 py-3.5 resize-none outline-none
+              block w-full resize-none rounded px-2 py-2 outline-none
               font-body text-[14px] text-ink placeholder:text-ink-muted
-              bg-paper border-0
+              border-0 bg-transparent
               transition-colors
               ${voiceState === 'listening' ? 'bg-accent-yellow/10 placeholder:text-ink' : ''}
             `}
-            style={{ minHeight: '52px', maxHeight: '200px' }}
+            style={{ minHeight: '36px', maxHeight: '200px' }}
           />
         </div>
 
         {/* Action buttons */}
-        <div className="flex items-end border-l-2 border-ink">
+        <div className="flex shrink-0 items-end gap-2">
           {/* Voice button */}
           <button
             id="voice-btn"
@@ -160,10 +156,9 @@ export function ChatInput({
                 : 'Push-to-talk (Web Speech API)'
             }
             className={`
-              w-[52px] h-[52px] flex items-center justify-center
-              border-r border-ink/20 transition-colors
+              icon-button
               ${voiceState === 'listening'
-                ? 'bg-accent-yellow text-ink animate-pulse'
+                ? 'bg-signal-soft text-accent-signal'
                 : !isSupported
                 ? 'opacity-40 cursor-not-allowed bg-paper'
                 : 'bg-paper text-ink-dim hover:bg-paper-dim hover:text-ink'
@@ -181,8 +176,8 @@ export function ChatInput({
             <button
               id="stop-btn"
               onClick={onStop}
-              title="Stop streaming (Esc)"
-              className="w-[52px] h-[52px] flex items-center justify-center bg-accent-red text-white hover:bg-red-700 transition-colors"
+              title="Stop response (Esc)"
+              className="btn btn-danger h-8 justify-center px-2.5 py-0"
             >
               <Square size={16} strokeWidth={2} fill="currentColor" />
             </button>
@@ -192,13 +187,7 @@ export function ChatInput({
               onClick={handleSend}
               disabled={!text.trim() || disabled}
               title="Send message (Enter)"
-              className={`
-                w-[52px] h-[52px] flex items-center justify-center transition-colors
-                ${text.trim()
-                  ? 'bg-ink text-paper-bright hover:bg-ink-dim cursor-pointer'
-                  : 'bg-paper text-ink-muted cursor-not-allowed'
-                }
-              `}
+              className="btn btn-primary h-8 justify-center px-2.5 py-0 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Send size={16} strokeWidth={2} />
             </button>
@@ -207,13 +196,11 @@ export function ChatInput({
       </div>
 
       {/* Footer hint */}
-      <div className="px-4 py-1.5 border-t border-ink/10 flex items-center gap-4">
-        <span className="font-mono text-[9px] text-ink-muted tracking-wider">
+      <div className="mt-2 hidden items-center text-xs text-ink-muted sm:flex">
+        <span>
           Enter to send · Shift+Enter for newline · Esc to stop
         </span>
-        <span className="font-mono text-[9px] text-ink-muted ml-auto">
-          claude-sonnet-4-5 · Anthropic
-        </span>
+      </div>
       </div>
     </div>
   )

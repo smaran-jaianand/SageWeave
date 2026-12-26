@@ -17,8 +17,11 @@ export function useResize(
   min: number,
   max: number,
   direction: ResizeDirection = 'right',
+  controlled?: { value: number; onChange: (value: number) => void },
 ): [number, React.RefObject<HTMLDivElement>] {
-  const [size, setSize] = useState(initialSize)
+  const [internalSize, setInternalSize] = useState(initialSize)
+  const size = controlled?.value ?? internalSize
+  const setSize = controlled?.onChange ?? setInternalSize
   const sizeRef = useRef(initialSize)
   sizeRef.current = size
 

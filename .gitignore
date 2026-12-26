@@ -1,7 +1,5 @@
 # ============================================================================
-# CodeLearn — Root .gitignore
-# Lives at the workspace root (E:\aicodelearner\.gitignore)
-# Git is initialized at the workspace root so this covers all apps/subdirs.
+# SageWeave workspace ignores
 # ============================================================================
 
 # ----------------------------------------------------------------------------
@@ -200,3 +198,6 @@ package-lock.json
 design
 plans
 plan.txt
+/output/
+/tmp/
+.sageweave/

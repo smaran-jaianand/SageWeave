@@ -1,4 +1,4 @@
-// Mock chat types — will be replaced with real API types in logic phase
+// Shared chat/session types used by the Overview UI and local RAG client.
 export type Intent =
   | 'code_highlight_qa'
   | 'free_question'
@@ -25,6 +25,7 @@ export interface Citation {
 }
 
 export interface ChatMessage {
+  analysisId?: string
   id: string
   role: MessageRole
   content: string

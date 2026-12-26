@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
+import { useEditorPreferences } from '@/hooks/useEditorPreferences'
+import { useProject } from '@/context/ProjectContext'
 
-const WS_URL = 'ws://localhost:8766'
+const WS_URL = import.meta.env.VITE_TERMINAL_WS_URL || 'ws://127.0.0.1:8766'
 
 const XTERM_THEME = {
   background:   '#1E1E1E',
@@ -27,17 +29,21 @@ export function XTermPanel() {
   const containerRef = useRef<HTMLDivElement>(null)
   const [status, setStatus] = useState<Status>('connecting')
   const [error, setError]   = useState<string | null>(null)
+  const { fontSize } = useEditorPreferences()
+  const { project } = useProject()
+  const workspacePath = project?.type === 'folder' ? project.path : undefined
 
   useEffect(() => {
     if (!containerRef.current) return
 
     const term = new XTerm({
       theme: XTERM_THEME,
-      fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
-      fontSize: 13,
+      fontFamily: '"Spline Sans Mono", Consolas, "Courier New", monospace',
+      fontSize,
       lineHeight: 1.5,
       cursorBlink: true,
       cursorStyle: 'block',
+      convertEol: true,
       allowProposedApi: true,
     })
 
@@ -49,19 +55,20 @@ export function XTermPanel() {
     // Try WebSocket connection
     let ws: WebSocket
     try {
-      ws = new WebSocket(WS_URL)
+      const url = new URL(WS_URL)
+      if (workspacePath) url.searchParams.set('cwd', workspacePath)
+      ws = new WebSocket(url)
     } catch {
       term.writeln('\x1b[33m⚠ Could not create WebSocket connection.\x1b[0m')
       setStatus('disconnected')
       setError('Cannot connect to terminal server.')
+      term.dispose()
       return
     }
 
     ws.onopen = () => {
       setStatus('connected')
       setError(null)
-      // Send initial resize
-      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
     }
 
     ws.onerror = () => {
@@ -75,9 +82,6 @@ export function XTermPanel() {
     }
 
     ws.onclose = () => {
-      if (status === 'connected') {
-        term.writeln('\r\n\x1b[31m[Disconnected]\x1b[0m')
-      }
       setStatus('disconnected')
     }
 
@@ -97,25 +101,22 @@ export function XTermPanel() {
       }
     })
 
-    // Resize observer → re-fit + notify shell
+    // Resize the browser view. The local shell uses standard streams.
     const ro = new ResizeObserver(() => {
       try { fitAddon.fit() } catch { /* ignore */ }
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
-      }
     })
     if (containerRef.current) ro.observe(containerRef.current)
 
     return () => {
       ro.disconnect()
+      ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null
       try { ws.close() } catch { /* */ }
       term.dispose()
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [fontSize, workspacePath])
 
   return (
-    <div className="flex flex-col h-full bg-[#1E1E1E]">
+    <div className="flex flex-col h-full bg-[#1E1E1E]" data-terminal-status={status}>
       {/* Status ribbon */}
       {status !== 'connected' && (
         <div className="flex items-center justify-between px-4 py-1.5 border-b border-[#333] bg-[#252526] flex-shrink-0">
@@ -124,7 +125,7 @@ export function XTermPanel() {
           </span>
           {status === 'disconnected' && (
             <span className="font-mono text-[10px] text-[#555]">
-              ws://localhost:8766
+              {WS_URL}
             </span>
           )}
         </div>

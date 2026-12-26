@@ -2,16 +2,26 @@
   "name": "codelearn",
   "private": true,
   "version": "0.1.0",
+  "packageManager": "pnpm@10.34.5",
   "engines": {
-    "node": ">=20.17.0",
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0",
     "pnpm": ">=9.0.0"
   },
   "scripts": {
+    "start": "node start.mjs",
     "dev": "pnpm --filter web dev",
-    "build": "pnpm --filter web build",
-    "preview": "pnpm --filter web preview"
+    "dev:server": "pnpm --filter server dev",
+    "build": "pnpm --filter web build && pnpm --filter server build",
+    "lint": "eslint . --max-warnings 0",
+    "test": "pnpm --filter server test",
+    "test:browser": "playwright test",
+    "preview": "pnpm --filter web preview",
+    "start:server": "pnpm --filter server start"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@typescript-eslint/parser": "^8.77.0",
+    "eslint": "^10.0.0",
     "typescript": "^5.5.4"
   }
 }

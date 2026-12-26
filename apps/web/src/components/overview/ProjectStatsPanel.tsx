@@ -1,125 +1,125 @@
-import { Folder, FileCode, Layers, RefreshCw, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
+import { RefreshCw, CheckCircle2 } from 'lucide-react'
+import { useProject } from '@/context/ProjectContext'
 import type { ProjectStats } from '@/types/chat'
 
-// Mock data — will come from /api/project in logic phase
-const MOCK_STATS: ProjectStats = {
-  totalFiles: 1204,
-  sourceLines: '45.2k',
-  languages: [
-    { name: 'TypeScript', pct: 68, color: '#3178c6' },
-    { name: 'JavaScript', pct: 14, color: '#f7df1e' },
-    { name: 'CSS',        pct: 9,  color: '#264de4' },
-    { name: 'JSON',       pct: 6,  color: '#9CA3AF' },
-    { name: 'Other',      pct: 3,  color: '#6B7280' },
-  ],
-  techStack: ['React', 'Node.js', 'Fastify', 'TypeScript', 'SQLite', 'Tailwind'],
-  indexingStatus: 'complete',
-  lastIndexed: '2 min ago',
-}
-
-function IndexingStatus({ status, progress, lastIndexed }: {
+function IndexingStatusBadge({
+  status,
+  progress,
+  lastIndexed,
+  onReindex,
+}: {
   status: ProjectStats['indexingStatus']
   progress?: number
   lastIndexed?: string
+  onReindex: () => void
 }) {
-  const icons = {
-    idle:     <RefreshCw size={12} strokeWidth={2} className="text-ink-muted" />,
-    indexing: <Loader2 size={12} strokeWidth={2} className="text-accent-yellow animate-spin" />,
-    complete: <CheckCircle2 size={12} strokeWidth={2} className="text-green-600" />,
-    error:    <AlertCircle size={12} strokeWidth={2} className="text-accent-red" />,
+  if (status === 'indexing') {
+    return (
+      <div className="flex items-center gap-1.5 bg-accent-yellow/10 px-2 py-0.5 border border-accent-yellow/40">
+        <RefreshCw size={10} className="animate-spin text-accent-yellow" />
+        <span className="font-mono text-[9px] font-bold text-ink">
+          Indexing… {progress ?? 0}%
+        </span>
+      </div>
+    )
   }
-  const labels = {
-    idle:     'Not indexed',
-    indexing: `Indexing… ${progress ?? 0}%`,
-    complete: `Indexed · ${lastIndexed ?? 'just now'}`,
-    error:    'Index error',
+
+  if (status === 'complete') {
+    return (
+      <button
+        onClick={onReindex}
+        className="flex items-center gap-1.5 hover:bg-paper-dim px-1.5 py-0.5 border border-ink/20 transition-colors group"
+        title="Click to re-index project files"
+      >
+        <CheckCircle2 size={10} className="text-[#4EC9B0] flex-shrink-0" />
+        <span className="font-mono text-[9px] text-ink-muted group-hover:text-ink truncate">
+          Indexed {lastIndexed ? `· ${lastIndexed}` : ''}
+        </span>
+        <RefreshCw size={9} className="text-ink-muted opacity-0 group-hover:opacity-100 transition-opacity ml-0.5" />
+      </button>
+    )
   }
 
   return (
-    <div className="flex items-center gap-1.5">
-      {icons[status]}
-      <span className="font-mono text-[10px] text-ink-muted">{labels[status]}</span>
-    </div>
+    <button
+      onClick={onReindex}
+      className="flex items-center gap-1 text-ink-muted hover:text-ink font-mono text-[9px] border border-ink/20 px-1.5 py-0.5 bg-paper-dim"
+      title="Click to index project"
+    >
+      <RefreshCw size={9} />
+      <span>Not indexed</span>
+    </button>
   )
 }
 
-interface ProjectStatsPanelProps {
-  stats?: ProjectStats
-}
+export function ProjectStatsPanel() {
+  const { project, stats, triggerReindex } = useProject()
 
-export function ProjectStatsPanel({ stats = MOCK_STATS }: ProjectStatsPanelProps) {
   return (
-    <div className="flex flex-col gap-0 border-b-2 border-ink bg-paper">
+    <div className="flex flex-col gap-0 border-b-2 border-ink bg-paper flex-shrink-0">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-ink/20">
-        <span className="font-mono text-[11px] font-semibold uppercase tracking-widest text-ink">
-          Project Alpha
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-ink/20 bg-paper-bright">
+        <span
+          className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink truncate max-w-[120px]"
+          title={project?.name}
+        >
+          {project?.name ?? 'No project'}
         </span>
-        <IndexingStatus
+        <IndexingStatusBadge
           status={stats.indexingStatus}
           progress={stats.indexingProgress}
           lastIndexed={stats.lastIndexed}
+          onReindex={triggerReindex}
         />
       </div>
 
       {/* Stats row */}
       <div className="grid grid-cols-3 divide-x divide-ink/20 border-b border-ink/20">
-        <div className="px-3 py-2.5 flex flex-col gap-0.5">
-          <span className="font-mono text-[9px] uppercase tracking-widest text-ink-muted">Files</span>
-          <div className="flex items-baseline gap-1">
-            <span className="font-heading font-bold text-[20px] text-ink leading-none">
-              {stats.totalFiles.toLocaleString()}
-            </span>
+        <div className="px-3 py-2 flex flex-col gap-0.5">
+          <span className="font-mono text-[8px] uppercase tracking-widest text-ink-muted">Files</span>
+          <span className="font-heading font-bold text-[18px] text-ink leading-none">
+            {stats.totalFiles > 0 ? stats.totalFiles : '—'}
+          </span>
+        </div>
+        <div className="px-3 py-2 flex flex-col gap-0.5">
+          <span className="font-mono text-[8px] uppercase tracking-widest text-ink-muted">Lines</span>
+          <span className="font-heading font-bold text-[18px] text-ink leading-none">
+            {stats.sourceLines !== '—' ? stats.sourceLines : '—'}
+          </span>
+        </div>
+        <div className="px-3 py-2 flex flex-col gap-0.5">
+          <span className="font-mono text-[8px] uppercase tracking-widest text-ink-muted">Languages</span>
+          <span className="font-heading font-bold text-[18px] text-ink leading-none">
+            {stats.languages.length > 0 ? stats.languages.length : '—'}
+          </span>
+        </div>
+      </div>
+
+      {/* Languages mini distribution bar */}
+      {stats.languages.length > 0 && (
+        <div className="px-3 py-2 border-b border-ink/10 flex flex-col gap-1.5 bg-paper">
+          <div className="flex h-1.5 w-full bg-paper-dim border border-ink/10 overflow-hidden">
+            {stats.languages.map((l) => (
+              <div
+                key={l.name}
+                className="h-full transition-all duration-300"
+                style={{ width: `${l.pct}%`, backgroundColor: l.color }}
+                title={`${l.name}: ${l.pct}%`}
+              />
+            ))}
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {stats.languages.slice(0, 3).map((l) => (
+              <div key={l.name} className="flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: l.color }} />
+                <span className="font-mono text-[9px] text-ink-dim">
+                  {l.name} <span className="text-ink-muted">({l.pct}%)</span>
+                </span>
+              </div>
+            ))}
           </div>
         </div>
-        <div className="px-3 py-2.5 flex flex-col gap-0.5">
-          <span className="font-mono text-[9px] uppercase tracking-widest text-ink-muted">Lines</span>
-          <span className="font-heading font-bold text-[20px] text-ink leading-none">{stats.sourceLines}</span>
-        </div>
-        <div className="px-3 py-2.5 flex flex-col gap-0.5">
-          <span className="font-mono text-[9px] uppercase tracking-widest text-ink-muted">Languages</span>
-          <span className="font-heading font-bold text-[20px] text-ink leading-none">{stats.languages.length}</span>
-        </div>
-      </div>
-
-      {/* Language bar */}
-      <div className="px-4 py-2.5 border-b border-ink/20">
-        <div className="flex h-1.5 overflow-hidden gap-px">
-          {stats.languages.map((lang) => (
-            <div
-              key={lang.name}
-              title={`${lang.name} ${lang.pct}%`}
-              style={{ width: `${lang.pct}%`, backgroundColor: lang.color }}
-            />
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1.5">
-          {stats.languages.map((lang) => (
-            <div key={lang.name} className="flex items-center gap-1">
-              <span
-                className="w-2 h-2 flex-shrink-0"
-                style={{ backgroundColor: lang.color }}
-              />
-              <span className="font-mono text-[9px] text-ink-muted">{lang.name} {lang.pct}%</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Tech stack chips */}
-      <div className="px-4 py-2.5">
-        <p className="font-mono text-[9px] uppercase tracking-widest text-ink-muted mb-1.5">Tech Stack</p>
-        <div className="flex flex-wrap gap-1">
-          {stats.techStack.map((tech) => (
-            <span
-              key={tech}
-              className="font-mono text-[9px] font-semibold border border-ink/30 px-2 py-0.5 text-ink-dim bg-paper-bright"
-            >
-              {tech}
-            </span>
-          ))}
-        </div>
-      </div>
+      )}
     </div>
   )
 }

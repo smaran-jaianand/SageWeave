@@ -1,14 +1,5 @@
-import { CheckCircle2, AlertCircle, Loader2, ChevronDown } from 'lucide-react'
+import { CheckCircle2, AlertCircle, Loader2 } from 'lucide-react'
 import type { ProviderStatus } from '@/types/chat'
-
-// Mock provider status — will come from /api/providers/status in logic phase
-const MOCK_PROVIDERS: ProviderStatus = {
-  llm:         { name: 'Anthropic',    model: 'claude-sonnet-4-5', status: 'ok' },
-  embedding:   { name: 'Local (MiniLM)',               status: 'ok' },
-  vectorStore: { name: 'SQLite + sqlite-vec',           status: 'ok' },
-  stt:         { name: 'Browser Web Speech',            status: 'ok' },
-  tts:         { name: 'Browser SpeechSynthesis',       status: 'disabled' },
-}
 
 function StatusDot({ status }: { status: 'ok' | 'error' | 'checking' | 'disabled' }) {
   if (status === 'ok')       return <CheckCircle2 size={11} strokeWidth={2} className="text-green-600" />
@@ -19,44 +10,69 @@ function StatusDot({ status }: { status: 'ok' | 'error' | 'checking' | 'disabled
 
 interface ProviderStatusBarProps {
   providers?: ProviderStatus
+  settings?: any
   sessionTokens?: { input: number; output: number; cost?: number }
 }
 
 export function ProviderStatusBar({
-  providers = MOCK_PROVIDERS,
+  providers,
+  settings,
   sessionTokens,
 }: ProviderStatusBarProps) {
+  // If settings are passed, compute dynamic LLM status
+  const providerName = settings
+    ? (settings.primaryProvider === 'auto'
+        ? (settings.anthropicKey ? 'Anthropic (Auto)' :
+           settings.openaiKey ? 'OpenAI (Auto)' :
+           settings.googleKey ? 'Google (Auto)' :
+           settings.mistralKey ? 'Mistral (Auto)' :
+           settings.groqKey ? 'Groq (Auto)' :
+           settings.cohereKey ? 'Cohere (Auto)' :
+           settings.azureKey ? 'Azure (Auto)' :
+           settings.ollamaModel ? 'Ollama (Auto)' : 'Auto (No Key)')
+        : settings.primaryProvider.toUpperCase())
+    : (providers?.llm.name ?? 'Anthropic')
+
+  const modelName = settings?.activeModel || settings?.ollamaModel || providers?.llm.model || 'Default Model'
+  const hasKey = settings ? (
+    settings.anthropicKey || settings.openaiKey || settings.googleKey ||
+    settings.mistralKey || settings.groqKey || settings.cohereKey ||
+    (settings.azureKey && settings.azureEndpoint) || settings.ollamaModel || settings.customEndpoint
+  ) : (providers?.llm.status === 'ok')
+
+  const llmStatus = hasKey ? 'ok' : 'disabled'
+
   return (
     <div className="flex items-center gap-0 px-4 py-2 border-t-2 border-ink bg-paper-bright divide-x divide-ink/20 overflow-x-auto">
       {/* LLM */}
       <div className="flex items-center gap-1.5 pr-3">
-        <StatusDot status={providers.llm.status} />
+        <StatusDot status={llmStatus} />
         <span className="font-mono text-[10px] text-ink whitespace-nowrap">
-          {providers.llm.name} · <span className="text-ink-muted">{providers.llm.model}</span>
+          {providerName} · <span className="text-ink-muted">{modelName}</span>
         </span>
       </div>
 
       {/* Embeddings */}
       <div className="flex items-center gap-1.5 px-3">
-        <StatusDot status={providers.embedding.status} />
+        <StatusDot status={providers?.embedding?.status ?? 'ok'} />
         <span className="font-mono text-[10px] text-ink-dim whitespace-nowrap">
-          Embed: {providers.embedding.name}
+          Rank: {providers?.embedding?.name ?? 'Keyword + symbols'}
         </span>
       </div>
 
       {/* Vector */}
       <div className="flex items-center gap-1.5 px-3">
-        <StatusDot status={providers.vectorStore.status} />
+        <StatusDot status={providers?.vectorStore?.status ?? 'ok'} />
         <span className="font-mono text-[10px] text-ink-dim whitespace-nowrap">
-          {providers.vectorStore.name}
+          {providers?.vectorStore?.name ?? 'SQLite FTS5 + graph'}
         </span>
       </div>
 
       {/* STT */}
       <div className="flex items-center gap-1.5 px-3">
-        <StatusDot status={providers.stt.status} />
+        <StatusDot status={providers?.stt?.status ?? 'ok'} />
         <span className="font-mono text-[10px] text-ink-dim whitespace-nowrap">
-          STT: {providers.stt.name}
+          STT: {providers?.stt?.name ?? 'Browser Web Speech'}
         </span>
       </div>
 
