@@ -100,9 +100,18 @@ export function ProjectLaunchScreen() {
     setLoading('file')
     try {
       if (file.size > MAX_SOURCE_BYTES) throw new Error('Choose a text file up to 5 MB.')
-      const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      const bytes = await file.arrayBuffer()
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       if (content.includes('\0')) throw new Error('Choose a UTF-8 text file.')
-      await openProject({ type: 'file', name: file.name, path: file.name, rawFiles: [{ path: file.name, content }] })
+      const digest = await crypto.subtle.digest('SHA-256', bytes)
+      const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      await openProject({
+        type: 'file',
+        name: file.name,
+        path: file.name,
+        storageId: `file:${file.name}:${fingerprint}`,
+        rawFiles: [{ path: file.name, content }],
+      })
     } catch (error) {
       setError(error instanceof TypeError ? 'Choose a UTF-8 text file.' : error instanceof Error ? error.message : 'Could not open the file.')
     } finally {

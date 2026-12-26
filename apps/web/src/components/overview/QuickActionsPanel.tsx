@@ -3,7 +3,8 @@ import {
   FileSearch, FolderSearch, Network, Layers, BookOpen,
   ArrowRight, Clock, Trash2,
 } from 'lucide-react'
-import { useProject } from '@/context/ProjectContext'
+import { projectStorageIdentity, useProject } from '@/context/ProjectContext'
+import { recentQueriesStorageKey } from '@/context/SessionContext'
 
 interface QuickAction {
   id: string
@@ -62,8 +63,7 @@ interface QuickActionsPanelProps {
 
 export function QuickActionsPanel({ onAction, onRecentQuery }: QuickActionsPanelProps) {
   const { project } = useProject()
-  const projectName = project?.name || 'default'
-  const storageKey = `sageweave_recent_queries_${projectName}`
+  const storageKey = recentQueriesStorageKey(projectStorageIdentity(project))
 
   const [recentQueries, setRecentQueries] = useState<string[]>([])
 

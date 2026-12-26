@@ -38,6 +38,9 @@ importers:
       fastify:
         specifier: ^5.12.5
         version: 5.12.10
+      ignore:
+        specifier: ^7.0.18
+        version: 7.0.18
       mammoth:
         specifier: ^1.12.3
         version: 1.13.1
@@ -1811,6 +1814,10 @@ packages:
 
   ignore@5.3.2:
     resolution: {integrity: sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g==}
+    engines: {node: '>= 4'}
+
+  ignore@7.0.18:
+    resolution: {integrity: sha512-bI/oTzsM5+A0ZoAToYlhqkGAsbmxf8P2umUxhZXW12h2OzBYmy5BqRITFzd7FIzbS7fK15X4t6JmyzXgzdel+g==}
     engines: {node: '>= 4'}
 
   immediate@3.0.6:
@@ -4491,6 +4498,8 @@ snapshots:
   ieee754@1.2.1: {}
 
   ignore@5.3.2: {}
+
+  ignore@7.0.18: {}
 
   immediate@3.0.6: {}
 

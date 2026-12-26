@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import ignore from 'ignore'
 
 const IGNORED_DIRECTORIES = new Set([
   '.git', '.cache', 'node_modules', '.pnpm', '.venv', 'venv', 'env',
@@ -31,10 +32,6 @@ function sha256(value) {
   return createHash('sha256').update(value).digest('hex')
 }
 
-function asPosix(value) {
-  return value.split(path.sep).join('/')
-}
-
 function isSensitivePath(relativePath) {
   const basename = path.basename(relativePath).toLowerCase()
   return basename === '.env' || basename.startsWith('.env.') || basename.endsWith('.pem') || basename.endsWith('.key')
@@ -44,22 +41,23 @@ function isLikelyBinary(buffer) {
   return buffer.includes(0)
 }
 
-function parseIgnoreFile(text) {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#') && !line.startsWith('!'))
+async function readIgnore(directory, filename) {
+  try {
+    return ignore({ ignorecase: process.platform === 'win32' }).add(await fs.readFile(path.join(directory, filename), 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
 }
 
-function matchesIgnoredPattern(relativePath, patterns) {
-  const normalized = asPosix(relativePath)
-  const basename = path.basename(normalized)
-  return patterns.some((pattern) => {
-    const cleaned = pattern.replace(/^\//, '')
-    if (cleaned.endsWith('/')) return normalized === cleaned.slice(0, -1) || normalized.startsWith(cleaned)
-    if (cleaned.startsWith('*.')) return basename.endsWith(cleaned.slice(1))
-    return normalized === cleaned || normalized.startsWith(`${cleaned}/`) || basename === cleaned
-  })
+function matchesIgnoredPattern(scopes, relativePath, policy) {
+  let excluded = false
+  for (const scope of scopes) {
+    const result = scope[policy]?.test(relativePath.slice(scope.prefix.length))
+    if (result?.ignored) excluded = true
+    if (result?.unignored) excluded = false
+  }
+  return excluded
 }
 
 export function detectLanguage(relativePath) {
@@ -182,22 +180,26 @@ export async function scanProject(rootPath) {
   const rootStat = await fs.stat(root)
   if (!rootStat.isDirectory()) throw new Error('rootPath must point to a directory')
 
-  const ignoreTexts = await Promise.all(['.gitignore', '.aillocalignore'].map(async (name) => {
-    try { return await fs.readFile(path.join(root, name), 'utf8') } catch { return '' }
-  }))
-  const ignorePatterns = ignoreTexts.flatMap(parseIgnoreFile)
   const files = []
 
-  async function walk(directory) {
+  async function walk(directory, prefix = '', inherited = []) {
+    const [git, local] = await Promise.all([
+      readIgnore(directory, '.gitignore'),
+      readIgnore(directory, '.aillocalignore'),
+    ])
+    const scopes = git || local ? [...inherited, { prefix, git, local }] : inherited
     const entries = await fs.readdir(directory, { withFileTypes: true })
     for (const entry of entries) {
       const absolutePath = path.join(directory, entry.name)
-      const relativePath = asPosix(path.relative(root, absolutePath))
-      if (entry.isDirectory()) {
-        if (!IGNORED_DIRECTORIES.has(entry.name) && !matchesIgnoredPattern(`${relativePath}/`, ignorePatterns)) await walk(absolutePath)
+      const relativePath = prefix + entry.name
+      const directoryEntry = entry.isDirectory()
+      const ignorePath = directoryEntry ? relativePath + '/' : relativePath
+      if (matchesIgnoredPattern(scopes, ignorePath, 'git') || matchesIgnoredPattern(scopes, ignorePath, 'local')) continue
+      if (directoryEntry) {
+        if (!IGNORED_DIRECTORIES.has(entry.name)) await walk(absolutePath, ignorePath, scopes)
         continue
       }
-      if (!entry.isFile() || isSensitivePath(relativePath) || matchesIgnoredPattern(relativePath, ignorePatterns)) continue
+      if (!entry.isFile() || isSensitivePath(relativePath)) continue
       if (BINARY_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue
 
       const stat = await fs.stat(absolutePath)

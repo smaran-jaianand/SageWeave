@@ -27,10 +27,13 @@ export function ChatSessionList() {
     selectSession,
     deleteSession,
     renameSession,
+    hasEarlierChats,
+    restoreEarlierChats,
   } = useSession()
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editTitle, setEditTitle] = useState('')
+  const [restoreError, setRestoreError] = useState(false)
 
   const handleStartRename = (s: ChatSession, e: React.MouseEvent) => {
     e.stopPropagation()
@@ -67,6 +70,22 @@ export function ChatSessionList() {
 
       {/* Sessions List */}
       <div className="flex-1 space-y-1 overflow-y-auto p-2">
+        {hasEarlierChats && (
+          <div className="space-y-1 px-2 py-2">
+            <button
+              type="button"
+              className="btn btn-outline text-xs"
+              onClick={() => {
+                if (window.confirm('Earlier chats were saved by project name. Restore them here only if this is the project they came from.')) {
+                  setRestoreError(!restoreEarlierChats())
+                }
+              }}
+            >
+              Restore earlier chats
+            </button>
+            {restoreError && <p role="status" className="text-xs text-ink-muted">Could not restore chats in this browser.</p>}
+          </div>
+        )}
         {sessions.length === 0 ? (
           <div className="px-4 py-8 flex flex-col items-center justify-center gap-2 text-center">
             <Sparkles size={20} className="text-ink-muted/40" />

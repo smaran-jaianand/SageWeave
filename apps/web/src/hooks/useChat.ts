@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import type { ChatMessage, CodeSelection, Citation } from '@/types/chat'
-import { useSession } from '@/context/SessionContext'
-import { useProject } from '@/context/ProjectContext'
+import { recentQueriesStorageKey, useSession } from '@/context/SessionContext'
+import { projectStorageIdentity, useProject } from '@/context/ProjectContext'
 import { useJobQueue } from '@/context/JobQueueContext'
 import { retrieveRAGContext } from '@/services/rag/ragRetriever'
 import { chatWithBackend, createBackendAnalysis, recordBackendHistory } from '@/services/rag/backendClient'
@@ -16,9 +16,9 @@ function requestsOnboardingGuide(question: string) {
   return asksForDocument && /\bon[- ]?boarding\b/i.test(request) && /\b(?:docs?|documentation|documents?|guides?|reports?|analys(?:is|es)|walkthroughs?)\b/i.test(request)
 }
 
-function recordRecentQuery(projectName: string, query: string) {
+function recordRecentQuery(identity: string, query: string) {
   if (!query.trim()) return
-  const storageKey = `sageweave_recent_queries_${projectName || 'default'}`
+  const storageKey = recentQueriesStorageKey(identity)
   try {
     const existing = localStorage.getItem(storageKey)
     const list: string[] = existing ? JSON.parse(existing) : []
@@ -70,10 +70,9 @@ export function useChat() {
     const question = text.trim()
     if (!question || isStreaming) return
 
-    const projectName = project?.name || 'default'
     const settings = getChatSettings()
     const persist = settings.saveHistory !== false
-    if (persist) recordRecentQuery(projectName, question)
+    if (persist) recordRecentQuery(projectStorageIdentity(project), question)
 
     let targetSessionId = activeSession?.id
     if (!targetSessionId) {

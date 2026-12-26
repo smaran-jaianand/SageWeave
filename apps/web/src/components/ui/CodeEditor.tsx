@@ -251,7 +251,7 @@ export function CodeEditor({ content, lang, preferences, onChange, onSave, onSel
   }, [sourceJump, content, lineHeight, syncScroll])
   useEffect(() => {
     const editor = textareaRef.current
-    if (!editor || !findMatch) return
+    if (!editor || !findMatch || document.activeElement === editor) return
     const line = content.slice(0, findMatch.start).split('\n').length
     editor.setSelectionRange(findMatch.start, findMatch.end)
     editor.scrollTop = Math.max(0, (line - 3) * lineHeight)

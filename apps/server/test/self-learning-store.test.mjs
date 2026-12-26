@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -42,6 +42,7 @@ test('rebuilds legacy study indexes from current items without dropping saved so
   const store = await studyStore(t)
   const { id: topic } = store.createTopic({ title: 'Previous database' })
   store.saveNote(topic, { title: 'Kept note', content: 'Coppernotebook current content' })
+  const removedNote = store.saveNote(topic, { title: 'Removed note', content: 'Legacyorphan deleted content' })
   store.saveChat({ topicId: topic, question: 'An earlier question', answer: 'Old answer' })
   const source = store.addExtractedSource({
     topicId: topic, kind: 'document', name: 'Source.txt',
@@ -57,13 +58,16 @@ test('rebuilds legacy study indexes from current items without dropping saved so
     DROP INDEX idx_chunks_owner;
     ALTER TABLE chunks DROP COLUMN owner_id;
   `)
-  store.db.prepare(`UPDATE chunks SET text = 'Quartzarchive stale content' WHERE kind = 'note'`).run()
+  store.db.prepare('DELETE FROM notes WHERE id = ?').run(removedNote.id)
+  store.db.prepare(`UPDATE chunks SET text = 'Quartzarchive stale content' WHERE title = 'Note: Kept note'`).run()
   store.db.prepare(`UPDATE learning_chunk_search SET text = 'Quartzarchive stale content' WHERE title = 'Note: Kept note'`).run()
   assert.ok(hasText(store, topic, 'Quartzarchive'))
+  assert.ok(hasText(store, topic, 'Legacyorphan'))
   store.close()
 
   await store.open()
   assert.equal(hasText(store, topic, 'Quartzarchive'), false)
+  assert.equal(hasText(store, topic, 'Legacyorphan'), false)
   assert.ok(hasText(store, topic, 'Coppernotebook'))
   assert.ok(hasText(store, topic, 'Zirconextract'))
   assert.ok(hasText(store, topic, 'Bookmarkthought'))
@@ -76,4 +80,11 @@ test('rebuilds legacy study indexes from current items without dropping saved so
   assert.equal(store.deleteSource(topic, source.id), true)
   assert.equal(hasText(store, topic, 'Bookmarkrewrite'), false)
   assert.equal(hasText(store, topic, 'Annotationthought'), false)
+})
+
+test('original study assets remain reachable with long filenames', async t => {
+  const store = await studyStore(t)
+  const name = await store.writeAsset('asset-1234567890123-fixture', 'a'.repeat(115) + '.txt', Buffer.from('fixture asset'))
+  assert.ok(name.length > 120)
+  assert.equal(await readFile(store.assetPath(name), 'utf8'), 'fixture asset')
 })

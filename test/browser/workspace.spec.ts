@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 
 const api = 'http://127.0.0.1:18765'
@@ -12,8 +13,8 @@ test.beforeEach(async ({ page }) => {
   await page.route('https://fonts.gstatic.com/**', route => route.abort())
 })
 
-async function openFolder(page: Page, testInfo: TestInfo) {
-  const root = testInfo.outputPath('fixture')
+async function openFolder(page: Page, testInfo: TestInfo, parent = '') {
+  const root = testInfo.outputPath(parent, 'fixture')
   await mkdir(join(root, 'src'), { recursive: true })
   await writeFile(join(root, 'README.md'), '# Browser fixture\nThe example starts in src/app.ts.\n')
   await writeFile(join(root, 'src', 'app.ts'), "import { getGreeting } from './greet'\nexport const greet = () => getGreeting()\n")
@@ -37,13 +38,13 @@ async function openFolder(page: Page, testInfo: TestInfo) {
 }
 
 test('opens a real source file, finds text, and preserves a browser draft across detach', async ({ page }) => {
-  const openFile = async () => {
+  const openFile = async (source = 'export const marker = 1\n// MARKER\n') => {
     const selection = page.waitForEvent('filechooser')
     await page.locator('#launch-open-file').click()
     await (await selection).setFiles({
       name: 'single.ts',
       mimeType: 'text/plain',
-      buffer: Buffer.from('export const marker = 1\n// MARKER\n'),
+      buffer: Buffer.from(source),
     })
     await workspaceLink(page, 'Explorer').click()
   }
@@ -60,6 +61,10 @@ test('opens a real source file, finds text, and preserves a browser draft across
   await expect(page.locator('.editor-find-match')).toHaveText('MARKER')
   await query.press('Shift+Enter')
   await expect(page.getByRole('status').filter({ hasText: '1 of 2' })).toBeVisible()
+  await editor.focus()
+  await editor.press('Control+End')
+  await editor.pressSequentially('suffix')
+  await expect(editor).toHaveValue(/\/\/ MARKER\nsuffix$/)
   await query.fill('[')
   await expect(page.getByRole('status').filter({ hasText: '0 matches' })).toBeVisible()
   await query.press('Escape')
@@ -70,6 +75,81 @@ test('opens a real source file, finds text, and preserves a browser draft across
   await expect(page.getByRole('heading', { name: 'Choose a Workspace' })).toBeVisible()
   await openFile()
   await expect(editor).toHaveValue(/Kept browser draft/)
+  await page.getByRole('button', { name: 'Close Project' }).click()
+  await openFile('export const otherSelection = 2\n')
+  await expect(editor).toHaveValue('export const otherSelection = 2\n')
+})
+
+test('same-named folders keep chats separate and earlier chats can be restored on purpose', async ({ page }, testInfo) => {
+  await openFolder(page, testInfo, 'first')
+  await page.evaluate(() => {
+    localStorage.setItem('sageweave_sessions_fixture', JSON.stringify([{
+      id: 'previous-session',
+      title: 'Previous notebook question',
+      projectName: 'fixture',
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      messages: [],
+    }]))
+  })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(page.getByText('Previous notebook question')).toHaveCount(0)
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: 'Restore earlier chats' }).click()
+  await expect(page.getByText('Previous notebook question')).toBeVisible()
+  await page.getByRole('button', { name: 'Close Project' }).click()
+  await openFolder(page, testInfo, 'second')
+  await expect(page.getByText('Previous notebook question')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Restore earlier chats' })).toHaveCount(0)
+})
+
+test('provider prompts refresh their evidence and exact chat cache stays scoped to the request', async ({ page, request }, testInfo) => {
+  const root = await openFolder(page, testInfo)
+  const requests: string[] = []
+  const providerServer = createServer(async (incoming, response) => {
+    const chunks = []
+    for await (const chunk of incoming) chunks.push(chunk)
+    requests.push(Buffer.concat(chunks).toString('utf8'))
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify({ choices: [{ message: { content: 'Fixture provider response' } }] }))
+  })
+  await new Promise<void>(resolve => providerServer.listen(0, '127.0.0.1', resolve))
+  const address = providerServer.address()
+  if (!address || typeof address === 'string') throw new Error('Fixture provider did not bind to a port')
+  const endpoint = 'http://127.0.0.1:' + address.port
+  const provider = { id: 'custom', model: 'fixture', endpoint }
+
+  const post = async (path: string, data: unknown) => {
+    const result = await request.post(api + path, { data })
+    expect(result.ok()).toBe(true)
+    return result.json()
+  }
+
+  try {
+    const projectChat = { rootPath: root, question: 'How does getGreeting work?', provider }
+    const first = await post('/api/chat', projectChat)
+    expect(first.cache.hit).toBe(false)
+    expect((await post('/api/chat', projectChat)).cache.hit).toBe(true)
+    const history = [{ role: 'user', content: 'Limit the question to the fixture return value.' }]
+    expect((await post('/api/chat', { ...projectChat, history })).cache.hit).toBe(false)
+    expect((await post('/api/chat', { ...projectChat, provider: { ...provider, endpoint: endpoint + '/second' } })).cache.hit).toBe(false)
+    expect(requests).toHaveLength(3)
+
+    const study = (await post('/api/self-learning/topics', { title: 'Prompt evidence test' })).topic
+    const route = '/api/self-learning/topics/' + study.id
+    const original = (await post(route + '/notes', { title: 'Notebook entry', content: 'Legacyword quoted text.' })).note
+    const firstAnswer = await post(route + '/chat', { question: 'What is in the notebook entry?' })
+    expect(firstAnswer.answer).toContain('Legacyword')
+    await post(route + '/notes', { id: original.id, title: original.title, content: 'Updatedword current text.' })
+    await post(route + '/chat', { question: 'What is the Updatedword content?', provider })
+    expect(requests.at(-1)).toContain('Updatedword')
+    expect(requests.at(-1)).not.toContain('Legacyword')
+    const studyResult = await request.get(api + route)
+    expect((await studyResult.json()).topic.messages.some((message: { content: string }) => message.content.includes('Legacyword'))).toBe(true)
+  } finally {
+    providerServer.closeAllConnections()
+    await new Promise<void>((resolve, reject) => providerServer.close(error => error ? reject(error) : resolve()))
+  }
 })
 
 test('right-click wheel, pinned graph, and agent context use the indexed project', async ({ page }, testInfo) => {

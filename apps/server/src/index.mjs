@@ -175,16 +175,17 @@ app.post('/api/chat', async (request, reply) => {
   const promptContext = localOllama
     ? compactOllamaChat({ question, history, selection })
     : { history, selection, budget: selection?.text ? 3_000 : 6_000 }
-  const templateVersion = localOllama ? '3' : '2'
+  const templateVersion = '4'
   const baseBundle = store.retrieve(question, {
     targetPath: effectiveTarget,
     budget: promptContext.budget,
     limit: selection?.text ? 5 : localOllama ? 6 : 10,
   })
   const evidenceHash = store.contextFingerprint(baseBundle)
-  const contextHash = localOllama
-    ? createHash('sha256').update(JSON.stringify([evidenceHash, promptContext.history, promptContext.selection])).digest('hex')
-    : evidenceHash
+  const providerIdentity = provider ? [provider.id, provider.model, provider.endpoint, provider.apiKey] : null
+  const contextHash = createHash('sha256').update(JSON.stringify([
+    evidenceHash, question.trim(), promptContext.history, promptContext.selection, providerIdentity,
+  ])).digest('hex')
   const generationId = persist === false ? null : store.cacheKey({
     intent,
     target: effectiveTarget ?? '',
@@ -530,7 +531,9 @@ app.post('/api/self-learning/topics/:topicId/chat', async (request, reply) => {
   let answer = localLearningAnswer(question, bundle); let providerName = 'local-retriever'; let model = 'retrieval-only'; let tokens = { input: 0, output: Math.ceil(answer.length / 4) }
   if (request.body?.provider) {
     const context = bundle.sections.map((item) => `[${item.title}${item.locator ? ` · ${item.locator}` : ''}]\n${item.content}`).join('\n\n') || 'No matching indexed source was found.'
-    const history = topic.messages.slice(-10).map((message) => ({ role: message.role, content: message.content }))
+    // Past answers can quote sources that have since changed or been removed.
+    const history = topic.messages.filter((message) => message.role === 'user').slice(-5)
+      .map((message) => ({ role: message.role, content: message.content }))
     const level = ['junior', 'mid', 'senior', 'expert'].includes(request.body?.audienceLevel) ? request.body.audienceLevel : 'mid'
     const completion = await generateChat({ config: request.body.provider, system: `You are SageWeave's study assistant. Answer at a ${level} level using only the supplied study context. If context is missing, say so. Cite evidence using the exact source labels in square brackets. A YouTube video is only valid evidence if its user-provided transcript appears in context.\n\nSTUDY CONTEXT:\n${context}`, messages: [...history, { role: 'user', content: question }] })
     answer = completion.content; providerName = completion.provider; model = completion.model; tokens = completion.tokens

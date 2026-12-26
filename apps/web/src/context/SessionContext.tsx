@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { ChatMessage } from '@/types/chat'
-import { useProject } from './ProjectContext'
+import { projectStorageIdentity, useProject } from './ProjectContext'
 import { getChatSettings } from '@/services/chat/providerSettings'
 import { SETTINGS_CHANGED_EVENT } from '@/services/settings/appPreferences'
 
@@ -30,6 +30,8 @@ interface SessionContextValue {
   renameSession: (sessionId: string, newTitle: string) => void
   updateSessionMessages: (sessionId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => void
   clearAllSessions: () => void
+  hasEarlierChats: boolean
+  restoreEarlierChats: () => boolean
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null)
@@ -49,16 +51,55 @@ function loadSessions(storageKey: string): ChatSession[] {
   }
 }
 
+export function recentQueriesStorageKey(identity: string): string {
+  return `sageweave.workspace.chat.recent.${encodeURIComponent(identity)}`
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const { project } = useProject()
   const projectName = project?.name || 'default'
-  const storageKey = `sageweave_sessions_${projectName}`
+  const identity = projectStorageIdentity(project)
+  const storageKey = `sageweave.workspace.chat.sessions.${encodeURIComponent(identity)}`
+  const legacyKey = `sageweave_sessions_${projectName}`
+  const restoreKey = legacyKey + ':restored'
+  const [hasEarlierChats, setHasEarlierChats] = useState(false)
 
   const [saveHistory, setSaveHistory] = useState(() => getChatSettings().saveHistory !== false)
   const modeKey = storageKey + (saveHistory ? ':saved' : ':temporary')
   const [loadedKey, setLoadedKey] = useState(modeKey)
   const [sessions, setSessions] = useState<ChatSession[]>(() => saveHistory ? loadSessions(storageKey) : [])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(() => sessions[0]?.id ?? null)
+
+  useEffect(() => {
+    try {
+      setHasEarlierChats(Boolean(project && saveHistory && !localStorage.getItem(restoreKey) && loadSessions(legacyKey).length))
+    } catch {
+      setHasEarlierChats(false)
+    }
+  }, [project, saveHistory, restoreKey, legacyKey])
+
+  const restoreEarlierChats = () => {
+    if (!hasEarlierChats || !saveHistory || loadedKey !== modeKey) return false
+    try {
+      if (localStorage.getItem(restoreKey)) return false
+      const existingIds = new Set(sessions.map(session => session.id))
+      const earlier = loadSessions(legacyKey).filter(session => !existingIds.has(session.id))
+      const next = [...sessions, ...earlier]
+      localStorage.setItem(storageKey, JSON.stringify(next))
+      localStorage.setItem(restoreKey, identity)
+      setSessions(next)
+      if (!activeSessionId) setActiveSessionId(next[0]?.id ?? null)
+      setHasEarlierChats(false)
+      try {
+        const recentKey = recentQueriesStorageKey(identity)
+        const olderQueries = localStorage.getItem(`sageweave_recent_queries_${projectName}`)
+        if (olderQueries && !localStorage.getItem(recentKey)) localStorage.setItem(recentKey, olderQueries)
+      } catch { /* Earlier queries remain under the original key. */ }
+      return true
+    } catch {
+      return false
+    }
+  }
 
   useEffect(() => {
     const refresh = () => setSaveHistory(getChatSettings().saveHistory !== false)
@@ -172,12 +213,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
   }, [storageKey])
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || null
+  const visibleSessions = loadedKey === modeKey ? sessions : []
+  const activeSession = visibleSessions.find((s) => s.id === activeSessionId) ?? null
 
   return (
     <SessionContext.Provider
       value={{
-        sessions,
+        sessions: visibleSessions,
         activeSession,
         activeSessionId,
         createSession,
@@ -186,6 +228,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         renameSession,
         updateSessionMessages,
         clearAllSessions,
+        hasEarlierChats,
+        restoreEarlierChats,
       }}
     >
       {children}

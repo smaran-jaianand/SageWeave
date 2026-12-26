@@ -6,6 +6,7 @@ import path from 'node:path'
 const now = () => Date.now()
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const VECTOR_DIMENSIONS = 384
+const INDEX_SCHEMA_VERSION = '2'
 
 function vectorTokens(value) {
   return String(value ?? '')
@@ -209,6 +210,13 @@ export class ProjectStore {
   async replaceIndex(model) {
     const timestamp = now()
     const write = this.db.transaction(() => {
+      const version = this.db.prepare("SELECT value FROM project_meta WHERE key = 'schema_version'").get()?.value
+      const nextPaths = new Set(model.files.map(file => file.path))
+      const removed = this.db.prepare('SELECT path FROM files').all().some(file => !nextPaths.has(file.path))
+      if (version !== INDEX_SCHEMA_VERSION || removed) {
+        // Retain reports and history while retiring evidence from outdated files.
+        this.db.prepare('UPDATE generations SET stale = 1 WHERE stale = 0').run()
+      }
       this.db.exec('DELETE FROM chunk_search; DELETE FROM symbol_edges; DELETE FROM file_edges; DELETE FROM symbols; DELETE FROM chunks; DELETE FROM files;')
       const insertFile = this.db.prepare('INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       const insertChunk = this.db.prepare('INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -225,7 +233,7 @@ export class ProjectStore {
       for (const edge of model.fileEdges) insertFileEdge.run(edge.sourcePath, edge.targetPath, edge.relation, edge.specifier)
       for (const edge of model.symbolEdges) insertSymbolEdge.run(edge.sourceId, edge.targetId, edge.relation, edge.evidence)
       this.db.prepare('INSERT OR REPLACE INTO project_meta VALUES (?, ?)').run('last_indexed_at', String(timestamp))
-      this.db.prepare('INSERT OR REPLACE INTO project_meta VALUES (?, ?)').run('schema_version', '1')
+      this.db.prepare('INSERT OR REPLACE INTO project_meta VALUES (?, ?)').run('schema_version', INDEX_SCHEMA_VERSION)
     })
     write()
     return this.exportGraphs()

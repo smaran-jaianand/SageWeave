@@ -65,6 +65,30 @@ test('links uniquely named files referenced by type name', async (t) => {
   ))
 })
 
+test('honors scoped ignore globs and keeps local exclusions independent of Git negations', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'sageweave-ignores-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, 'src', 'nested'), { recursive: true })
+  const files = {
+    '.gitignore': 'src/**/*.tmp.ts\n',
+    '.aillocalignore': '/src/nested/hidden.ts\n',
+    'src/.gitignore': '/root-only.ts\n!nested/keep.tmp.ts\n!nested/hidden.ts\n',
+    'src/nested/.gitignore': '*.private.ts\n',
+    'src/root-only.ts': 'root-scoped ignore',
+    'src/nested/root-only.ts': 'different directory',
+    'src/nested/clean.ts': 'visible source',
+    'src/nested/hidden.ts': 'local exclusion',
+    'src/nested/hide.private.ts': 'nested exclusion',
+    'src/nested/ignore.tmp.ts': 'global glob',
+    'src/nested/keep.tmp.ts': 'nested exception',
+  }
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(root, name), content)
+  const scan = await scanProject(root)
+  assert.deepEqual(scan.files.map(file => file.path).filter(name => name.endsWith('.ts')), [
+    'src/nested/clean.ts', 'src/nested/keep.tmp.ts', 'src/nested/root-only.ts',
+  ])
+})
+
 test('persists generated explanations, reuses exact cache entries, and retrieves them as vector knowledge', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'codelearn-generations-'))
   await mkdir(path.join(root, 'src'), { recursive: true })
@@ -117,4 +141,11 @@ test('persists generated explanations, reuses exact cache entries, and retrieves
   const wallTime = store.listHistory().find((entry) => entry.action === 'wall_time')
   assert.equal(wallTime.durationMs, 60_000)
   assert.equal(wallTime.assetType, 'tracking')
+
+  await writeFile(path.join(root, '.aillocalignore'), '/src/auth.ts\n')
+  await store.replaceIndex(buildProjectModel((await scanProject(root)).files))
+  assert.equal(await store.findCachedGeneration(id), null)
+  assert.deepEqual(store.retrieveGeneratedKnowledge('authentication token verification'), [])
+  assert.equal(store.getGeneration(id).id, id)
+  assert.ok(store.listHistory().some(entry => entry.generationId === id))
 })

@@ -27,7 +27,12 @@ export interface Project {
   name: string
   /** Absolute local path for backend-indexed folders; undefined for blank projects. */
   path?: string
+  storageId?: string
   rawFiles?: { path: string; content: string }[]
+}
+
+export function projectStorageIdentity(project: Project | null): string {
+  return project?.storageId ?? project?.path ?? `${project?.type ?? 'none'}:${project?.name ?? 'none'}`
 }
 
 interface ProjectContextValue {
@@ -85,7 +90,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const visibleProject = demoMode ? DEMO_PROJECT : project
 
   const indexProjectData = useCallback(async (proj: Project) => {
-    const indexKey = `${proj.type}:${proj.path ?? proj.name}`
+    const indexKey = `${proj.type}:${projectStorageIdentity(proj)}`
     if (indexingProjectRef.current === indexKey) return
     indexingProjectRef.current = indexKey
     const requestId = ++indexingRequestRef.current

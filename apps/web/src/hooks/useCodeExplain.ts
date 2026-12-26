@@ -363,6 +363,7 @@ export function useCodeExplain(): UseCodeExplainReturn {
           text: req.code,
         },
         intent: 'explain',
+        persist: settings.saveHistory !== false,
       }, controller.signal)
 
       const done: ExplainMessage = {

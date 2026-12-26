@@ -297,7 +297,7 @@ SageWeave/self-learning/
 
 Set `SAGEWEAVE_DATA_DIR` before starting the API to place this directory elsewhere. The Sensor Data and AutoNav pages have no live telemetry adapters yet; their optional Demo Mode values are generated locally and clearly labelled.
 
-Turning off **Save Chat History** in Settings keeps new project chats in the current browser session and skips storing their questions and answers in the project cache. Switching the setting back on restores access to earlier saved chats. Explicit analysis exports and standalone Study history have separate storage.
+Turning off **Save Chat History** in Settings keeps new project chats in the current browser session and skips storing their questions, answers, and Explorer explanations in the project cache. Switching the setting back on restores access to saved chats. Older chats saved under a project name can be recovered from **Restore earlier chats** in the correct workspace. Explicit analysis exports and standalone Study history have separate storage.
 
 Study retrieval uses the current source and notebook content. Existing study databases rebuild note, bookmark, and annotation entries once so old edits are no longer searchable. Earlier chat messages remain in the study transcript.
 

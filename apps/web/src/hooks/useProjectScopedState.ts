@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
-import { useProject } from '@/context/ProjectContext'
+import { projectStorageIdentity, useProject } from '@/context/ProjectContext'
 
 type InitialValue<T> = T | (() => T)
 
@@ -27,7 +27,7 @@ export function useProjectScopedState<T>(
   initialValue: InitialValue<T>,
 ): [T, Dispatch<SetStateAction<T>>] {
   const { project } = useProject()
-  const identity = project?.path ?? `${project?.type ?? 'none'}:${project?.name ?? 'none'}`
+  const identity = projectStorageIdentity(project)
   const storageKey = `sageweave.workspace.${namespace}.${encodeURIComponent(identity)}`
   const [value, setValue] = useState<T>(() => readState(storageKey, initialValue))
   const [loadedKey, setLoadedKey] = useState(storageKey)

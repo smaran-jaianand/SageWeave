@@ -205,7 +205,7 @@ export class SelfLearningStore {
   }
 
   assetPath(assetName) {
-    if (!assetName || safeName(assetName) !== assetName) return null
+    if (typeof assetName !== 'string' || !/^[a-zA-Z0-9_-]+-[a-zA-Z0-9._-]+$/.test(assetName) || assetName.length > 255) return null
     return path.join(this.assetsPath, assetName)
   }
 
@@ -421,11 +421,11 @@ export class SelfLearningStore {
   }
 
   deleteNote(topicId, id) {
-    const items = this.db.prepare(`WITH RECURSIVE note_tree(id, depth) AS (
-      SELECT id, 0 FROM notes WHERE id = ? AND topic_id = ?
-      UNION ALL
-      SELECT notes.id, note_tree.depth + 1 FROM notes JOIN note_tree ON notes.parent_id = note_tree.id WHERE notes.topic_id = ?
-    ) SELECT id, depth FROM note_tree ORDER BY depth DESC`).all(id, topicId, topicId)
+    const items = this.db.prepare(`WITH RECURSIVE note_tree(id) AS (
+      SELECT id FROM notes WHERE id = ? AND topic_id = ?
+      UNION
+      SELECT notes.id FROM notes JOIN note_tree ON notes.parent_id = note_tree.id WHERE notes.topic_id = ?
+    ) SELECT id FROM note_tree`).all(id, topicId, topicId)
     if (!items.length) return false
     const remove = this.db.transaction(() => {
       const statement = this.db.prepare('DELETE FROM notes WHERE id = ? AND topic_id = ?')
