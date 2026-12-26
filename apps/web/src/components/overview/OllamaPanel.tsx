@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
-import {
-  RefreshCw, Download, CheckCircle, AlertCircle, Cpu,
-  Zap, Star, BarChart3, ChevronDown, ChevronRight, Globe,
+import {  RefreshCw, Download, CheckCircle, AlertCircle, Cpu,
+  Star, BarChart3, ChevronDown, ChevronRight, Globe,
 } from 'lucide-react'
 
 // ─── Types ────────────────────────────────────────────────────────────────────

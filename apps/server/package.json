@@ -1,0 +1,22 @@
+{
+  "name": "server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.mjs",
+    "start": "node src/index.mjs",
+    "build": "node --check src/index.mjs && node --check src/core/analysis-report.mjs && node --check src/core/electronics.mjs && node --check src/core/chat-provider.mjs && node --check src/core/git-repository.mjs && node --check src/core/native-folder-picker.mjs && node --check src/core/rag-chat.mjs && node --check src/core/project-indexer.mjs && node --check src/core/study-document-extractor.mjs && node --check src/storage/project-store.mjs && node --check src/storage/self-learning-store.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@fastify/multipart": "^9.0.0",
+    "better-sqlite3": "^11.8.1",
+    "fastify": "^5.12.5",
+    "mammoth": "^1.12.3",
+    "pdf-parse": "^2.4.5"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2"
+  }
+}

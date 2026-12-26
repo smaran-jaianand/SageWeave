@@ -1,7 +1,7 @@
 import { type ChatMessage, type Citation } from '@/types/chat'
-import { FileCode, User, Bot, Copy, ThumbsUp, ThumbsDown, ExternalLink, CheckCheck } from 'lucide-react'
+import { FileCode, User, Bot, Copy, ExternalLink, CheckCheck } from 'lucide-react'
 import { useState } from 'react'
-import { clsx } from 'clsx'
+import { Link, useNavigate } from 'react-router-dom'
 
 // ── Tiny inline markdown renderer (no dep, matches Bauhaus aesthetic) ──────
 function renderMarkdown(text: string): React.ReactNode[] {
@@ -136,10 +136,15 @@ function renderInline(text: string): React.ReactNode {
 
 // ── Citation chip ────────────────────────────────────────────────────────────
 function CitationChip({ citation }: { citation: Citation }) {
+  const navigate = useNavigate()
   return (
-    <button className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-wide
+    <button
+      onClick={() => navigate('/explorer', { state: { filePath: citation.file, line: citation.startLine } })}
+      title={`Open ${citation.file} in Explorer`}
+      className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-wide
       border border-accent-blue/40 bg-accent-blue/8 text-accent-blue px-2 py-0.5
-      hover:bg-accent-blue/20 transition-colors">
+      hover:bg-accent-blue/20 transition-colors"
+    >
       <FileCode size={10} strokeWidth={2} />
       {citation.file}:{citation.startLine}
       <ExternalLink size={9} strokeWidth={2} />
@@ -159,17 +164,20 @@ const INTENT_LABELS: Record<string, { label: string; color: string }> = {
 // ── Message Bubble ───────────────────────────────────────────────────────────
 interface MessageBubbleProps {
   message: ChatMessage
-  isStreaming?: boolean
 }
 
-export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
+export function MessageBubble({ message }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false)
   const isUser = message.role === 'user'
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(message.content)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setCopied(false)
+    }
   }
 
   if (isUser) {
@@ -199,14 +207,14 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
           )}
 
           {/* Message */}
-          <div className="bg-ink text-paper-bright px-4 py-3 border-2 border-ink shadow-hard-sm">
+          <div className="rounded-lg border border-outline bg-paper-dim px-4 py-3 text-ink">
             <p className="font-body text-[14px] leading-relaxed">{message.content}</p>
           </div>
           <span className="font-mono text-[10px] text-ink-muted">
             {message.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
         </div>
-        <div className="w-8 h-8 bg-ink border-2 border-ink flex items-center justify-center flex-shrink-0 mt-1">
+        <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-ink">
           <User size={14} strokeWidth={2} className="text-paper-bright" />
         </div>
       </div>
@@ -216,7 +224,7 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
   // Assistant message
   return (
     <div className="flex gap-3 group animate-fadein">
-      <div className="w-8 h-8 bg-accent-yellow border-2 border-ink flex items-center justify-center flex-shrink-0 mt-1">
+      <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-accent-signal/20 bg-signal-soft text-accent-signal">
         <Bot size={14} strokeWidth={2} className="text-ink" />
       </div>
 
@@ -251,6 +259,12 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
           )}
         </div>
 
+        {message.analysisId && (
+          <Link to="/analyses" state={{ analysisId: message.analysisId }} className="btn btn-outline mt-3 inline-flex gap-2 text-[11px]">
+            <ExternalLink size={13} /> Open onboarding guide
+          </Link>
+        )}
+
         {/* Citations */}
         {message.citations && message.citations.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-1.5">
@@ -279,12 +293,6 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
                   ? <CheckCheck size={11} strokeWidth={2} className="text-accent-blue" />
                   : <Copy size={11} strokeWidth={1.8} className="text-ink-muted" />
                 }
-              </button>
-              <button className="w-6 h-6 flex items-center justify-center border border-ink/20 hover:border-ink hover:bg-paper-dim transition-colors" title="Helpful">
-                <ThumbsUp size={11} strokeWidth={1.8} className="text-ink-muted" />
-              </button>
-              <button className="w-6 h-6 flex items-center justify-center border border-ink/20 hover:border-ink hover:bg-paper-dim transition-colors" title="Not helpful">
-                <ThumbsDown size={11} strokeWidth={1.8} className="text-ink-muted" />
               </button>
             </div>
           </div>

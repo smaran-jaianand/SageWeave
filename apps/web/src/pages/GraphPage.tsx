@@ -1,31 +1,38 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useCallback, useEffect } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { AppShell } from '@/components/layout/AppShell'
 import {
   GraphCanvas,
-  DEFAULT_GRAPH_NODES,
-  DEFAULT_GRAPH_EDGES,
   GraphNodeData,
   NodeCategory,
   Language,
   Complexity,
+  GraphEdgeMode,
 } from '@/components/ui/GraphCanvas'
+import { useProject } from '@/context/ProjectContext'
+import { useProjectScopedState } from '@/hooks/useProjectScopedState'
+import { buildScopedGraph, filterGraphLinks, normalizeGraphPath, type GraphScope } from '@/services/graph/scopedGraph'
+import { buildAgentContext } from '@/services/graph/agentContext'
+import { getFolderTheme } from '@/services/folderTheme'
 import {
-  ZoomIn, ZoomOut, Maximize2, X, ChevronRight,
+  X, ChevronRight,
   Search, Filter, GitBranch, Layers,
   FileCode2, Database, Lock, Settings2, FileText, Package,
   Circle, AlertCircle, CheckCircle,
-  ArrowUpRight, ArrowDownLeft,
+  ArrowUpRight, ArrowDownLeft, FolderOpen, Home,
+  List, Info, FileDown, Link2,
+  type LucideIcon,
 } from 'lucide-react'
 import type { Edge } from 'reactflow'
 
 /* ── Complexity pill ───────────────────────────── */
-const COMPLEXITY_CONFIG: Record<Complexity, { label: string; color: string; bg: string; icon: React.FC<{size:number;strokeWidth:number;className?:string}> }> = {
-  Low:    { label: 'Low',    color: '#16A34A', bg: '#DCFCE7', icon: CheckCircle  },
-  Medium: { label: 'Medium', color: '#C29F60', bg: '#FEF9C3', icon: AlertCircle  },
-  High:   { label: 'High',   color: '#E63B2E', bg: '#FFE4E1', icon: Circle       },
+const COMPLEXITY_CONFIG: Record<Complexity, { label: string; color: string; bg: string; icon: LucideIcon }> = {
+  Low:    { label: 'Low',    color: 'var(--color-signal)', bg: 'var(--color-signal-soft)', icon: CheckCircle },
+  Medium: { label: 'Medium', color: 'var(--color-bronze)', bg: 'rgb(var(--bronze-rgb) / 12%)', icon: AlertCircle },
+  High:   { label: 'High',   color: 'var(--color-red)', bg: 'rgb(var(--red-rgb) / 12%)', icon: Circle },
 }
 
-const CATEGORY_LABELS: Record<NodeCategory, { icon: React.FC<{size:number;strokeWidth:number}>, label: string }> = {
+const CATEGORY_LABELS: Record<NodeCategory, { icon: LucideIcon, label: string }> = {
   entry:    { icon: Layers,    label: 'Entry Point' },
   module:   { icon: FileCode2, label: 'Module'      },
   config:   { icon: Settings2, label: 'Config'      },
@@ -37,17 +44,24 @@ const CATEGORY_LABELS: Record<NodeCategory, { icon: React.FC<{size:number;stroke
 
 /* ── Edge legend ───────────────────────────────── */
 const EDGE_LEGEND = [
-  { color: '#1A1A1A', label: 'Import',    width: 2,   dash: false },
-  { color: '#0055FF', label: 'Database',  width: 2.5, dash: false },
-  { color: '#C29F60', label: 'Auth',      width: 2,   dash: false },
-  { color: '#E63B2E', label: 'Test',      width: 1.5, dash: true  },
-  { color: '#1A1A1A', label: 'Config',    width: 1.5, dash: true  },
+  { color: 'var(--color-graph-wire)', label: 'Contains', width: 1.5, dash: false },
+  { color: 'var(--color-ink-muted)', label: 'Imports', width: 2.6, dash: false },
+  { color: 'var(--color-bronze)', label: 'References', width: 2.4, dash: false },
+  { color: 'var(--color-blue)', label: 'Cross-folder', width: 2, dash: true },
 ]
+
+type LinkPin = {
+  scope: GraphScope
+  nodeId: string | null
+  mode: GraphEdgeMode
+  category: NodeCategory | 'all'
+  language: Language | 'all'
+  complexity: Complexity | 'all'
+}
 
 /* ── Helpers ───────────────────────────────────── */
 function blastRadius(nodeId: string, edges: Edge[]): Set<string> {
   const affected = new Set<string>([nodeId])
-  // add direct deps and dependents
   edges.forEach((e) => {
     if (e.source === nodeId) affected.add(e.target)
     if (e.target === nodeId) affected.add(e.source)
@@ -55,27 +69,209 @@ function blastRadius(nodeId: string, edges: Edge[]): Set<string> {
   return affected
 }
 
+/* ── Breadcrumb component ──────────────────────── */
+function ScopeBreadcrumb({
+  scope,
+  projectName,
+  onNavigate,
+}: {
+  scope: GraphScope
+  projectName: string
+  onNavigate: (s: GraphScope) => void
+}) {
+  // Build segments from scope string
+  const segments = useMemo<{ label: string; scope: GraphScope }[]>(() => {
+    const list: { label: string; scope: GraphScope }[] = [
+      { label: projectName || 'Project', scope: null },
+    ]
+    if (scope === null) return list
+    if (scope === '') {
+      list.push({ label: 'Root', scope: '' })
+      return list
+    }
+    const parts = scope.replace(/\\/g, '/').split('/')
+    let built = ''
+    parts.forEach((part, i) => {
+      built = i === 0 ? part : `${built}/${part}`
+      list.push({ label: part, scope: built })
+    })
+    return list
+  }, [scope, projectName])
+
+  return (
+    <div className="flex items-center gap-0.5 overflow-x-auto">
+      {segments.map((seg, i) => {
+        const isLast = i === segments.length - 1
+        const isRoot = i === 0
+        return (
+          <div key={`${seg.scope ?? '__root__'}`} className="flex items-center gap-0.5 flex-shrink-0">
+            {i > 0 && <ChevronRight size={10} strokeWidth={2.5} className="text-ink-muted flex-shrink-0" />}
+            <button
+              onClick={() => onNavigate(seg.scope)}
+              disabled={isLast}
+              className={`
+                flex items-center gap-1 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide
+                transition-colors rounded-none
+                ${isLast
+                  ? 'text-ink cursor-default'
+                  : 'text-accent-blue hover:bg-paper-dim cursor-pointer'
+                }
+              `}
+            >
+              {isRoot
+                ? <Home size={9} strokeWidth={2.5} />
+                : <FolderOpen size={9} strokeWidth={2.5} />
+              }
+              {seg.label}
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /* ── GraphPage ─────────────────────────────────── */
 export function GraphPage() {
-  const [selectedId,    setSelectedId]    = useState<string | null>('api')
-  const [searchQuery,   setSearchQuery]   = useState('')
-  const [filterCat,     setFilterCat]     = useState<NodeCategory | 'all'>('all')
-  const [filterLang,    setFilterLang]    = useState<Language | 'all'>('all')
-  const [filterComplex, setFilterComplex] = useState<Complexity | 'all'>('all')
-  const [blastMode,     setBlastMode]     = useState(false)
-  const [showFilters,   setShowFilters]   = useState(false)
+  const navigate = useNavigate()
+  const location = useLocation()
+  const { graphNodes, graphEdges, indexedFiles, project } = useProject()
+  const [selectedId,    setSelectedId]    = useProjectScopedState<string | null>('graph.selected-node', null)
+  const [scope,         setScope]         = useProjectScopedState<GraphScope>('graph.scope', null)
+  const [searchQuery,   setSearchQuery]   = useProjectScopedState('graph.search-query', '')
+  const [filterCat,     setFilterCat]     = useProjectScopedState<NodeCategory | 'all'>('graph.category-filter', 'all')
+  const [filterLang,    setFilterLang]    = useProjectScopedState<Language | 'all'>('graph.language-filter', 'all')
+  const [filterComplex, setFilterComplex] = useProjectScopedState<Complexity | 'all'>('graph.complexity-filter', 'all')
+  const [blastMode,     setBlastMode]     = useProjectScopedState('graph.blast-mode', false)
+  const [showFilters,   setShowFilters]   = useProjectScopedState('graph.filters-open', false)
+  const [showLegend, setShowLegend] = useState(false)
+  const [showNodeList, setShowNodeList] = useState(false)
+  const [showInspector, setShowInspector] = useState(false)
+  const [edgeMode,      setEdgeMode]      = useProjectScopedState<GraphEdgeMode>('graph.edge-mode', 'all')
+  const [linkPin, setLinkPin] = useProjectScopedState<LinkPin | null>('graph.link-pin', null)
+  const activePin = linkPin?.scope === scope ? linkPin : null
+  const linkedOnly = activePin !== null
+  const visibleMode = activePin?.mode ?? edgeMode
+  const visibleCategory = activePin?.category ?? filterCat
+  const visibleLanguage = activePin?.language ?? filterLang
+  const visibleComplexity = activePin?.complexity ?? filterComplex
 
-  const selectedNode = useMemo(
-    () => DEFAULT_GRAPH_NODES.find((n) => n.id === selectedId)?.data ?? null,
-    [selectedId],
+  /* ── scopeKey for fitView trigger ──────────────── */
+  const scopeKey = scope === null ? '__root_overview__' : (scope || '__root__')
+
+  const scopedGraph = useMemo(
+    () => buildScopedGraph(graphNodes, graphEdges, scope, project?.name ?? 'Project Core'),
+    [graphNodes, graphEdges, scope, project?.name],
   )
 
-  // Search-filtered node IDs
+  const availableLanguages = useMemo<Language[]>(() => {
+    const values = new Set<Language>()
+    scopedGraph.nodes.forEach((node) => {
+      if (node.data.kind === 'file') values.add(node.data.language)
+      node.data.languages?.forEach((language) => values.add(language))
+    })
+    return [...values].sort((a, b) => a.localeCompare(b))
+  }, [scopedGraph.nodes])
+
+  useEffect(() => {
+    if (!availableLanguages.length) return
+    if (filterLang !== 'all' && !availableLanguages.includes(filterLang)) setFilterLang('all')
+  }, [availableLanguages, filterLang, setFilterLang])
+
+  const filteredNodes = useMemo(() => scopedGraph.nodes.filter((node) => {
+    const data = node.data
+    const categoryMatches = visibleCategory === 'all' || data.category === visibleCategory || data.categories?.includes(visibleCategory)
+    const languageMatches = visibleLanguage === 'all' || data.language === visibleLanguage || data.languages?.includes(visibleLanguage)
+    const complexityMatches = visibleComplexity === 'all' || data.complexity === visibleComplexity || data.complexities?.includes(visibleComplexity)
+    return categoryMatches && languageMatches && complexityMatches
+  }), [visibleCategory, visibleComplexity, visibleLanguage, scopedGraph.nodes])
+
+  const activeFilterCount = Number(filterCat !== 'all') + Number(filterLang !== 'all') + Number(filterComplex !== 'all')
+
+  const visibleGraph = useMemo(
+    () => filterGraphLinks(filteredNodes, scopedGraph.edges, visibleMode, linkedOnly, activePin?.nodeId ?? null),
+    [filteredNodes, scopedGraph.edges, visibleMode, linkedOnly, activePin?.nodeId],
+  )
+  const visibleContents = useMemo(
+    () => visibleGraph.nodes.filter((node) => node.data.kind === 'folder' || node.data.kind === 'file'),
+    [visibleGraph.nodes],
+  )
+  const visibleFolderCount = visibleContents.filter((node) => node.data.kind === 'folder').length
+  const visibleFileCount = visibleContents.filter((node) => node.data.kind === 'file').length
+  const displayFolderCount = linkedOnly && scope !== null ? visibleFolderCount : scopedGraph.folderCount
+  const displayFileCount = linkedOnly && scope !== null ? visibleFileCount : scopedGraph.fileCount
+
+  const navigateToScope = useCallback((nextScope: GraphScope) => {
+    setScope(nextScope)
+    setSelectedId(null)
+    setBlastMode(false)
+    setShowInspector(false)
+  }, [setScope, setSelectedId, setBlastMode])
+
+  useEffect(() => {
+    const state = location.state as { nodeId?: unknown; filePath?: unknown } | null
+    if (typeof state?.filePath !== 'string') return
+    const target = graphNodes.find(node => node.data.path === state.filePath)
+    if (!target) return
+    const normalized = normalizeGraphPath(state.filePath)
+    setScope(normalized.split('/').slice(0, -1).join('/'))
+    setSelectedId('file:' + normalized)
+    setBlastMode(false)
+    setShowInspector(true)
+  }, [graphNodes, location.key, location.state])
+
+  useEffect(() => {
+    if (!graphNodes.length) return
+    if (scope && !graphNodes.some((node) => node.data.path?.replace(/\\/g, '/').startsWith(`${scope.replace(/\\/g, '/')}/`))) {
+      setScope(null)
+    }
+  }, [graphNodes, scope, setScope])
+
+  const openFileInExplorer = useCallback((filePath: string) => {
+    navigate('/explorer', { state: { filePath } })
+  }, [navigate])
+
+  const selectNode = (node: GraphNodeData | null, inspect = false) => {
+    setSelectedId(node?.id ?? null)
+    setBlastMode(false)
+    setShowInspector(inspect && node?.kind === 'file')
+  }
+
+  const openNode = (node: GraphNodeData) => {
+    if (node.kind === 'scope' || node.kind === 'portal') {
+      if (node.navigationTarget !== undefined) navigateToScope(node.navigationTarget)
+    } else if (node.kind === 'folder' && node.path !== undefined) {
+      navigateToScope(node.path)
+    } else if (node.kind === 'file' && node.path) {
+      openFileInExplorer(node.path)
+    }
+  }
+
+  const inspectRelatedFile = useCallback((filePath: string) => {
+    const target = graphNodes.find((node) => node.data.path === filePath)
+    if (!target) return
+    const nextScope = filePath.replace(/\\/g, '/').split('/').slice(0, -1).join('/')
+    setScope(nextScope)
+    setSelectedId('file:' + normalizeGraphPath(filePath))
+    setBlastMode(false)
+    setShowInspector(true)
+  }, [graphNodes])
+
+  const selectedNode = visibleGraph.nodes.find(node => node.id === selectedId)?.data
+  const pinnedNode = scopedGraph.nodes.find(node => node.id === activePin?.nodeId)?.data
+  const toggleLinkPin = () => {
+    setLinkPin(linkedOnly ? null : {
+      scope, nodeId: selectedNode?.id ?? null, mode: edgeMode,
+      category: filterCat, language: filterLang, complexity: filterComplex,
+    })
+  }
+
+  /* ── Search-filtered node IDs ──────────────────── */
   const searchHighlight = useMemo<Set<string> | undefined>(() => {
     if (!searchQuery.trim()) return undefined
     const q = searchQuery.toLowerCase()
     const ids = new Set<string>()
-    DEFAULT_GRAPH_NODES.forEach((n) => {
+    scopedGraph.nodes.forEach((n) => {
       if (
         n.data.label.toLowerCase().includes(q) ||
         n.data.category.toLowerCase().includes(q) ||
@@ -83,54 +279,70 @@ export function GraphPage() {
       ) ids.add(n.id)
     })
     return ids
-  }, [searchQuery])
+  }, [searchQuery, scopedGraph.nodes])
 
-  // Blast radius highlight
+  /* ── Blast radius highlight ────────────────────── */
   const blastHighlight = useMemo<Set<string> | undefined>(() => {
     if (!blastMode || !selectedId) return undefined
-    return blastRadius(selectedId, DEFAULT_GRAPH_EDGES)
-  }, [blastMode, selectedId])
+    return blastRadius(selectedId, visibleGraph.edges.filter(edge => edge.data?.kind !== 'contains'))
+  }, [blastMode, selectedId, visibleGraph.edges])
 
   const highlightedIds = blastHighlight ?? searchHighlight
 
-  // Stats
+  /* ── Stats ─────────────────────────────────────── */
   const stats = useMemo(() => {
-    const total = DEFAULT_GRAPH_NODES.length
     const byComplexity = { Low: 0, Medium: 0, High: 0 } as Record<Complexity, number>
-    DEFAULT_GRAPH_NODES.forEach((n) => byComplexity[n.data.complexity]++)
-    return { total, byComplexity, edges: DEFAULT_GRAPH_EDGES.length }
-  }, [])
+    visibleGraph.nodes.forEach((node) => byComplexity[node.data.complexity]++)
+    return { total: visibleGraph.nodes.length, byComplexity, edges: visibleGraph.edges.length }
+  }, [visibleGraph])
 
-  const detail = selectedNode
+  const detail = showInspector && selectedNode?.kind === 'file' ? selectedNode : null
+  const createContext = () => {
+    const focus = selectedNode?.kind === 'file' ? selectedNode : pinnedNode?.kind === 'file' ? pinnedNode : undefined
+    const { markdown, filename } = buildAgentContext({
+      projectName: project?.name ?? 'Project', scope, focusPath: focus?.path,
+      files: indexedFiles, nodes: graphNodes, edges: graphEdges,
+    })
+    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 
-  /* ── Render ─────────────────────────────────── */
+  /* ── Navigation hint text ──────────────────────── */
+  const navHint = 'Click to highlight · Double-click to open'
+
+  /* ── Render ─────────────────────────────────────── */
   return (
-    <AppShell>
-      <div className="flex h-full overflow-hidden">
+    <AppShell topbarTitle="Graph">
+      <div className="relative flex h-full overflow-hidden">
 
         {/* ── LEFT: Graph canvas + toolbar ── */}
         <div className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
 
           {/* Topbar */}
-          <div className="flex-shrink-0 border-b-2 border-ink bg-paper-bright z-20 relative">
+          <div className="relative z-20 shrink-0 border-b border-outline bg-paper-bright">
+
             {/* Row 1: title + search + actions */}
-            <div className="flex items-center gap-3 px-5 py-3">
-              <div className="flex items-center gap-2 mr-2">
-                <GitBranch size={18} strokeWidth={1.8} className="text-ink" />
-                <h1 className="font-heading font-bold text-[20px] uppercase tracking-tight text-ink">
+            <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 sm:px-4">
+              <div className="flex items-center gap-2 mr-1">
+                <GitBranch size={17} strokeWidth={1.8} className="text-accent-signal" />
+                <h1 className="font-heading text-xl font-bold tracking-tight text-ink">
                   Context Graph
                 </h1>
               </div>
 
               {/* Search */}
-              <div className="relative flex-1 max-w-xs">
+              <div className="relative min-w-[125px] max-w-xs flex-1">
                 <Search size={13} strokeWidth={2} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted" />
                 <input
                   type="text"
                   placeholder="Search nodes..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 text-[12px] font-mono border-2 border-ink bg-paper text-ink placeholder:text-ink-muted focus:outline-none focus:border-accent-blue"
+                  className="search-input py-1.5 pl-8 pr-6"
                 />
                 {searchQuery && (
                   <button className="absolute right-2 top-1/2 -translate-y-1/2" onClick={() => setSearchQuery('')}>
@@ -139,42 +351,114 @@ export function GraphPage() {
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 ml-auto">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Edge density mode */}
+                <div className="flex items-center gap-0.5 rounded border border-outline bg-paper p-0.5" aria-label="Relationship layer" role="group">
+                  {([
+                    ['dependencies', 'Project links'],
+                    ['local', 'Local folder links'],
+                    ['structure', 'Structure'],
+                    ['all', 'All links'],
+                  ] as [GraphEdgeMode, string][]).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      disabled={linkedOnly}
+                      onClick={() => setEdgeMode(mode)}
+                      title={mode === 'local' ? 'Links between files directly in the active folder' : mode === 'dependencies' ? 'Project dependencies, including links across folders' : undefined}
+                      aria-pressed={visibleMode === mode}
+                      className={`rounded px-2 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
+                        visibleMode === mode ? 'bg-signal-soft text-accent-signal' : 'text-ink-muted enabled:hover:bg-paper-dim enabled:hover:text-ink'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className={'btn btn-outline gap-1.5 px-2 py-1 text-xs ' + (linkedOnly ? '!border-accent-signal/40 !bg-signal-soft !text-accent-signal' : '')}
+                  aria-pressed={linkedOnly}
+                  title={linkedOnly ? 'Restore the full graph view' : 'Pin the highlighted node and its direct links, or all linked files if nothing is highlighted'}
+                  onClick={toggleLinkPin}
+                >
+                  <Link2 size={14} /> Linked files only
+                </button>
+                <button type="button" className="btn btn-primary gap-1.5 px-2 py-1 text-xs disabled:opacity-40"
+                  disabled={indexedFiles.length === 0} onClick={createContext}
+                  title="Download Markdown for an AI agent using the selected file or current scope">
+                  <FileDown size={14} /> Create context
+                </button>
+
                 {/* Blast radius toggle */}
                 <button
                   title="Blast radius — highlight all nodes connected to selected"
                   onClick={() => setBlastMode((p) => !p)}
-                  disabled={!selectedId}
+                  disabled={!selectedNode}
+                  aria-pressed={blastMode}
                   className={`
-                    flex items-center gap-1.5 px-3 py-1.5 border-2 border-ink text-[11px] font-mono font-semibold uppercase tracking-wider
-                    transition-colors disabled:opacity-30 disabled:cursor-not-allowed
-                    ${blastMode ? 'bg-accent-red text-white border-accent-red' : 'bg-paper-bright text-ink hover:bg-paper-dim'}
+                    flex items-center gap-1.5 rounded border border-outline px-2 py-1 text-xs font-semibold
+                    transition-colors disabled:cursor-not-allowed disabled:opacity-40
+                    ${blastMode ? 'border-accent-signal/40 bg-signal-soft text-accent-signal' : 'text-ink hover:bg-paper-dim'}
                   `}
                 >
                   <Circle size={11} strokeWidth={2.5} />
-                  Blast
+                  Impact
                 </button>
 
                 {/* Filters toggle */}
                 <button
                   onClick={() => setShowFilters((p) => !p)}
+                  disabled={linkedOnly}
+                  aria-expanded={showFilters && !linkedOnly}
                   className={`
-                    flex items-center gap-1.5 px-3 py-1.5 border-2 border-ink text-[11px] font-mono font-semibold uppercase tracking-wider
-                    transition-colors
-                    ${showFilters ? 'bg-ink text-paper-bright' : 'bg-paper-bright text-ink hover:bg-paper-dim'}
+                    flex items-center gap-1.5 rounded border border-outline px-2 py-1 text-xs font-semibold transition-colors
+                    disabled:cursor-not-allowed disabled:opacity-45
+                    ${showFilters && !linkedOnly ? 'bg-signal-soft text-accent-signal' : 'text-ink hover:bg-paper-dim'}
                   `}
                 >
                   <Filter size={11} strokeWidth={2.5} />
                   Filters
+                  {activeFilterCount > 0 && (
+                    <span className="min-w-4 h-4 px-1 bg-accent-yellow text-ink border border-ink flex items-center justify-center text-[9px]">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+                <button type="button" className="btn btn-outline gap-1.5 px-2 py-1 text-xs" aria-expanded={showNodeList} onClick={() => setShowNodeList(open => !open)}>
+                  <List size={14} /> Nodes
+                </button>
+                <button type="button" className="btn btn-outline gap-1.5 px-2 py-1 text-xs" aria-expanded={showLegend} onClick={() => setShowLegend(open => !open)}>
+                  <Info size={14} /> Legend
                 </button>
               </div>
             </div>
 
-            {/* Row 2: filter chips (collapsible) */}
-            {showFilters && (
-              <div className="flex items-center gap-6 px-5 py-2.5 border-t border-paper-muted bg-paper animate-fadein">
-                {/* Category filter */}
-                <div className="flex items-center gap-1.5">
+            {/* Row 2: Breadcrumb + nav hint */}
+            <div className="flex items-center gap-4 px-5 py-1.5 border-t border-paper-muted bg-paper">
+              <ScopeBreadcrumb
+                scope={scope}
+                projectName={project?.name ?? 'Project'}
+                onNavigate={navigateToScope}
+              />
+              <span className="ml-auto font-mono text-[9px] text-ink-muted whitespace-nowrap hidden lg:block">
+                {navHint}
+              </span>
+            </div>
+
+            {/* Row 3: filter chips (collapsible) */}
+            {showFilters && !linkedOnly && (
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 px-5 py-2.5 border-t border-paper-muted bg-paper animate-fadein">
+                <div className="flex items-center gap-2 w-full">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink">
+                    Showing {visibleGraph.nodes.length} of {scopedGraph.nodes.length} nodes
+                  </span>
+                  {activeFilterCount > 0 && (
+                    <span className="font-mono text-[9px] text-accent-blue">Edges update with the visible nodes</span>
+                  )}
+                </div>
+                {/* Category */}
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-[10px] uppercase tracking-widest text-ink-muted mr-1">Category</span>
                   {(['all', 'entry', 'module', 'config', 'database', 'auth', 'util', 'test'] as const).map((c) => (
                     <button
@@ -192,8 +476,8 @@ export function GraphPage() {
 
                 <div className="w-px h-5 bg-paper-muted" />
 
-                {/* Complexity filter */}
-                <div className="flex items-center gap-1.5">
+                {/* Complexity */}
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-[10px] uppercase tracking-widest text-ink-muted mr-1">Complexity</span>
                   {(['all', 'Low', 'Medium', 'High'] as const).map((c) => (
                     <button
@@ -211,10 +495,10 @@ export function GraphPage() {
 
                 <div className="w-px h-5 bg-paper-muted" />
 
-                {/* Language filter */}
-                <div className="flex items-center gap-1.5">
+                {/* Language */}
+                <div className="flex flex-wrap items-center gap-1.5 max-w-full">
                   <span className="font-mono text-[10px] uppercase tracking-widest text-ink-muted mr-1">Language</span>
-                  {(['all', 'TypeScript', 'JavaScript', 'JSON', 'Python'] as const).map((l) => (
+                  {(['all', ...availableLanguages] as const).map((l) => (
                     <button
                       key={l}
                       onClick={() => setFilterLang(l)}
@@ -223,7 +507,7 @@ export function GraphPage() {
                         ${filterLang === l ? 'bg-ink text-paper-bright border-ink' : 'bg-paper-bright text-ink border-paper-muted hover:border-ink'}
                       `}
                     >
-                      {l === 'TypeScript' ? 'TS' : l === 'JavaScript' ? 'JS' : l}
+                      {l}
                     </button>
                   ))}
                 </div>
@@ -231,7 +515,8 @@ export function GraphPage() {
                 {/* Reset */}
                 <button
                   onClick={() => { setFilterCat('all'); setFilterLang('all'); setFilterComplex('all') }}
-                  className="ml-auto text-[10px] font-mono text-ink-muted underline hover:text-ink"
+                  disabled={activeFilterCount === 0}
+                  className="ml-auto text-[10px] font-mono text-ink-muted underline hover:text-ink disabled:opacity-35 disabled:cursor-not-allowed"
                 >
                   Reset all
                 </button>
@@ -242,21 +527,80 @@ export function GraphPage() {
           {/* Graph canvas */}
           <div className="flex-1 relative overflow-hidden">
             <GraphCanvas
-              nodes={DEFAULT_GRAPH_NODES}
-              edges={DEFAULT_GRAPH_EDGES}
-              selectedId={selectedId ?? undefined}
-              onNodeSelect={(node) => {
-                setSelectedId((prev) => prev === node.id ? null : node.id)
-                setBlastMode(false)
-              }}
-              filterCategory={filterCat}
-              filterLang={filterLang}
-              filterComplex={filterComplex}
+              key={scopeKey}
+              nodes={visibleGraph.nodes}
+              edges={visibleGraph.edges}
+              selectedId={selectedNode?.id}
+              linksPinned={linkedOnly}
+              onNodeSelect={selectNode}
+              onNodeOpen={openNode}
               highlightedIds={highlightedIds}
+              onNavigate={navigateToScope}
+              scopeKey={JSON.stringify([scopeKey, visibleMode, visibleCategory, visibleLanguage, visibleComplexity, activePin])}
             />
 
-            {/* Edge legend overlay */}
-            <div className="absolute bottom-4 left-4 bg-paper-bright border-2 border-ink p-3 z-10 shadow-hard-sm">
+            {scope !== null && visibleGraph.edges.length === 0 && (linkedOnly || visibleMode === 'local' || visibleMode === 'dependencies') && (
+              <p role="status" className="pointer-events-none absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded border border-outline bg-paper-bright px-3 py-2 text-xs text-ink-muted shadow-sm">
+                No links match this view.
+              </p>
+            )}
+
+            {/* Empty-state overlay when no nodes */}
+            {graphNodes.length === 0 && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-paper/80 z-20 pointer-events-none">
+                <GitBranch size={40} strokeWidth={1.2} className="text-ink-muted/40" />
+                <div className="text-center">
+                  <p className="font-mono text-[11px] uppercase tracking-widest text-ink-muted font-semibold">No graph data</p>
+                  <p className="font-body text-[12px] text-ink-muted mt-1 max-w-xs leading-snug">
+                    Open a project and run the indexer to generate a dependency graph.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Scope info overlay — top-left of canvas */}
+            <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-none">
+              <div className="flex items-center gap-2 rounded-md border border-outline bg-paper-bright px-3 py-1.5 shadow-sm">
+                <FolderOpen size={11} strokeWidth={2} className="text-ink-muted" />
+                <span className="font-mono text-[9px] font-bold text-accent-blue tracking-wide">
+                  /{scopedGraph.label}
+                </span>
+                <span className="font-mono text-[9px] text-ink-muted">
+                  {displayFolderCount > 0 && `${displayFolderCount} folder${displayFolderCount !== 1 ? 's' : ''}`}
+                  {displayFolderCount > 0 && displayFileCount > 0 && ' · '}
+                  {displayFileCount > 0 && `${displayFileCount} file${displayFileCount !== 1 ? 's' : ''}`}
+                </span>
+              </div>
+              {linkedOnly && (
+                <p role="status" className="max-w-[240px] truncate rounded border border-accent-signal/30 bg-signal-soft px-2 py-1 text-xs font-semibold text-accent-signal shadow-sm">
+                  {pinnedNode ? `Pinned to ${pinnedNode.label}` : 'Linked files pinned'}
+                </p>
+              )}
+              {selectedNode && (
+                <div className="pointer-events-auto flex w-fit items-center gap-1 rounded border border-outline bg-paper-bright p-1 shadow-sm">
+                  <button type="button" className="rounded px-2 py-1 text-xs font-semibold hover:bg-paper-dim" onClick={() => openNode(selectedNode)}>
+                    {selectedNode.kind === 'file' ? 'Open in Explorer' : selectedNode.kind === 'scope' ? 'Open parent' : 'Open folder'}
+                  </button>
+                  {selectedNode.kind === 'file' && (
+                    <button type="button" className="rounded px-2 py-1 text-xs font-semibold hover:bg-paper-dim" onClick={() => setShowInspector(true)}>
+                      Inspect file
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Edge legend overlay — bottom-left */}
+            {showLegend && <div className="absolute bottom-4 left-14 z-10 max-w-[calc(100%-72px)] rounded-md border border-outline bg-paper-bright p-3 shadow-md">
+              <div className="mb-2.5 border-b border-paper-muted pb-2">
+                <p className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink">Click to Explore</p>
+                <p className="font-mono text-[9px] text-ink-muted mt-0.5 leading-relaxed">
+                  Click to highlight · Double-click to open
+                </p>
+                <p className="font-mono text-[9px] text-ink-muted leading-relaxed">
+                  Hover to see a node’s links · Use Linked files only to pin them
+                </p>
+              </div>
               <p className="font-mono text-[9px] uppercase tracking-widest text-ink-muted mb-2 font-semibold">Edge Legend</p>
               <div className="flex flex-col gap-1.5">
                 {EDGE_LEGEND.map((e) => (
@@ -273,11 +617,11 @@ export function GraphPage() {
                   </div>
                 ))}
               </div>
-            </div>
+            </div>}
 
-            {/* Stats overlay */}
-            <div className="absolute top-3 right-3 flex flex-col gap-1.5 z-10">
-              <div className="bg-paper-bright border-2 border-ink px-3 py-2 shadow-hard-sm">
+            {/* Stats overlay — top-right */}
+            {showNodeList && <div className="absolute right-3 top-3 z-10 flex max-h-[calc(100%-24px)] max-w-[calc(100%-24px)] flex-col gap-1.5 overflow-y-auto">
+              <div className="rounded-md border border-outline bg-paper-bright px-3 py-2 shadow-sm">
                 <p className="font-mono text-[9px] uppercase tracking-widest text-ink-muted mb-1">Graph Stats</p>
                 <div className="flex items-center gap-3">
                   <div className="text-center">
@@ -292,12 +636,12 @@ export function GraphPage() {
                 </div>
               </div>
 
-              <div className="bg-paper-bright border-2 border-ink px-3 py-2 shadow-hard-sm">
+              <div className="rounded-md border border-outline bg-paper-bright px-3 py-2 shadow-sm">
                 <p className="font-mono text-[9px] uppercase tracking-widest text-ink-muted mb-2">Complexity</p>
                 {(['Low', 'Medium', 'High'] as Complexity[]).map((c) => {
                   const cfg = COMPLEXITY_CONFIG[c]
                   const count = stats.byComplexity[c]
-                  const pct = Math.round((count / stats.total) * 100)
+                  const pct = stats.total ? Math.round((count / stats.total) * 100) : 0
                   return (
                     <div key={c} className="mb-1.5 last:mb-0">
                       <div className="flex items-center justify-between mb-0.5">
@@ -311,33 +655,62 @@ export function GraphPage() {
                   )
                 })}
               </div>
-            </div>
+
+              <div className="flex max-h-[260px] w-[230px] max-w-full flex-col overflow-hidden rounded-md border border-outline bg-paper-bright shadow-sm">
+                <div className="px-3 py-2 border-b border-paper-muted bg-paper-dim flex items-center justify-between">
+                  <p className="font-mono text-[9px] uppercase tracking-widest text-ink font-bold">Visible Contents</p>
+                  <span className="font-mono text-[9px] text-ink-muted">
+                    {visibleFolderCount} folder{visibleFolderCount === 1 ? '' : 's'} · {visibleFileCount} file{visibleFileCount === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="overflow-y-auto min-h-0">
+                  {visibleContents.map((node) => (
+                      <button
+                        key={node.id}
+                        onClick={() => selectNode(node.data)}
+                        onDoubleClick={() => openNode(node.data)}
+                        className="w-full flex items-center gap-2 px-3 py-2 border-b border-paper-muted text-left hover:bg-paper-dim transition-colors"
+                        title={node.data.path}
+                      >
+                        {node.data.kind === 'folder'
+                          ? <FolderOpen size={11} className="flex-shrink-0" style={{ color: getFolderTheme(node.data.path ?? node.data.label).color }} />
+                          : <FileCode2 size={11} className="text-ink-muted flex-shrink-0" />
+                        }
+                        <span className="font-mono text-[10px] text-ink truncate flex-1">{node.data.label}</span>
+                        <span className="font-mono text-[8px] uppercase text-ink-muted">{node.data.kind}</span>
+                      </button>
+                    ))}
+                  {visibleContents.length === 0 && (
+                    <p className="font-mono text-[9px] text-ink-muted px-3 py-3">No items match the active filters.</p>
+                  )}
+                </div>
+              </div>
+            </div>}
           </div>
         </div>
 
         {/* ── RIGHT: Detail panel ── */}
         <div
           className={`
-            flex-shrink-0 border-l-2 border-ink bg-paper flex flex-col overflow-hidden
-            transition-all duration-200
-            ${detail ? 'w-[300px]' : 'w-0'}
+            shrink-0 flex-col overflow-hidden bg-paper-bright
+            ${detail ? 'absolute inset-y-0 right-0 z-[25] flex w-[min(300px,100%)] border-l border-outline shadow-lg xl:static xl:shadow-none' : 'hidden'}
           `}
           aria-hidden={!detail}
         >
           {detail && (
-            <div className="flex flex-col h-full overflow-hidden animate-fadein w-[300px]">
+            <div className="flex h-full flex-col overflow-hidden">
 
               {/* Panel header */}
-              <div className="flex-shrink-0 bg-accent-yellow border-b-2 border-ink px-4 py-3 flex items-start justify-between">
+              <div className="flex shrink-0 items-start justify-between border-b border-outline bg-signal-soft px-4 py-3">
                 <div className="min-w-0 mr-2">
-                  <p className="font-heading font-bold text-[17px] text-ink uppercase tracking-tight break-all leading-tight">
+                  <p className="break-all font-heading text-lg font-bold leading-tight tracking-tight text-ink">
                     {detail.label}
                   </p>
-                  <p className="font-mono text-[10px] text-ink-dim mt-0.5">{detail.folder ?? 'src'}/</p>
+                  <p className="font-mono text-[10px] text-ink-dim mt-0.5">{detail.folder ?? detail.path ?? 'src'}/</p>
                 </div>
                 <button
-                  className="w-7 h-7 border-2 border-ink bg-paper-bright flex items-center justify-center hover:bg-paper-dim flex-shrink-0"
-                  onClick={() => setSelectedId(null)}
+                  className="icon-button"
+                  onClick={() => setShowInspector(false)}
                   title="Close"
                 >
                   <X size={13} strokeWidth={2.5} className="text-ink" />
@@ -401,12 +774,12 @@ export function GraphPage() {
                   {detail.imports.length === 0 ? (
                     <p className="font-mono text-[11px] text-ink-muted px-4 py-3">No imports</p>
                   ) : detail.imports.map((imp) => {
-                    const targetNode = DEFAULT_GRAPH_NODES.find((n) => n.data.label === imp)
+                    const targetNode = graphNodes.find((n) => n.data.path === imp || n.data.label === imp)
                     return (
                       <button
                         key={imp}
                         className="flex items-center justify-between w-full px-4 py-2.5 border-b border-paper-muted hover:bg-paper-dim text-left transition-colors"
-                        onClick={() => targetNode && setSelectedId(targetNode.id)}
+                        onClick={() => targetNode && inspectRelatedFile(imp)}
                       >
                         <span className="font-mono text-[11px] text-ink">{imp}</span>
                         <ChevronRight size={12} strokeWidth={2} className="text-ink-muted flex-shrink-0" />
@@ -426,12 +799,12 @@ export function GraphPage() {
                   {detail.importedBy.length === 0 ? (
                     <p className="font-mono text-[11px] text-ink-muted px-4 py-3">Not imported anywhere</p>
                   ) : detail.importedBy.map((file) => {
-                    const targetNode = DEFAULT_GRAPH_NODES.find((n) => n.data.label === file)
+                    const targetNode = graphNodes.find((n) => n.data.path === file || n.data.label === file)
                     return (
                       <button
                         key={file}
                         className="flex items-center justify-between w-full px-4 py-2.5 border-b border-paper-muted hover:bg-paper-dim text-left transition-colors"
-                        onClick={() => targetNode && setSelectedId(targetNode.id)}
+                        onClick={() => targetNode && inspectRelatedFile(file)}
                       >
                         <span className="font-mono text-[11px] text-ink">{file}</span>
                         <ChevronRight size={12} strokeWidth={2} className="text-ink-muted flex-shrink-0" />
@@ -462,10 +835,16 @@ export function GraphPage() {
 
               {/* Footer CTA */}
               <div className="flex-shrink-0 border-t-2 border-ink p-4 space-y-2">
-                <button className="btn btn-primary w-full justify-center text-[11px] py-2.5">
-                  Analyze File
+                <button
+                  onClick={() => setBlastMode(true)}
+                  className="btn btn-primary w-full justify-center text-[11px] py-2.5"
+                >
+                  Analyze Connections
                 </button>
-                <button className="btn btn-outline w-full justify-center text-[11px] py-2.5">
+                <button
+                  onClick={() => detail.path && openFileInExplorer(detail.path)}
+                  className="btn btn-outline w-full justify-center text-[11px] py-2.5"
+                >
                   Open in Explorer
                 </button>
               </div>
@@ -476,7 +855,7 @@ export function GraphPage() {
           {!detail && (
             <div className="flex-1 flex items-center justify-center">
               <p className="font-mono text-[11px] text-ink-muted rotate-90 whitespace-nowrap select-none">
-                ← Click a node
+                ← Select a file to inspect
               </p>
             </div>
           )}

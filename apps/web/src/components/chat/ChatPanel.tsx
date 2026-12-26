@@ -1,53 +1,31 @@
 import { useEffect, useRef } from 'react'
 import { MessageBubble } from './MessageBubble'
 import type { ChatMessage } from '@/types/chat'
-import { Bot, Sparkles } from 'lucide-react'
+import { Bot } from 'lucide-react'
 
 interface ChatPanelProps {
   messages: ChatMessage[]
-  isStreaming: boolean
 }
 
 function EmptyState() {
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-6 px-8 py-16 text-center">
-      <div className="w-16 h-16 bg-accent-yellow border-2 border-ink flex items-center justify-center shadow-hard">
-        <Bot size={28} strokeWidth={1.5} className="text-ink" />
+    <div className="flex min-h-full flex-col items-center justify-center gap-4 px-5 py-8 text-center">
+      <div className="grid h-12 w-12 place-items-center rounded-lg border border-accent-signal/20 bg-signal-soft text-accent-signal">
+        <Bot size={24} strokeWidth={1.6} />
       </div>
       <div>
-        <h2 className="font-heading font-bold text-[22px] text-ink mb-2">
-          Ask About Your Codebase
+        <h2 className="mb-2 font-heading text-2xl font-bold tracking-tight text-ink">
+          Ask about your codebase
         </h2>
-        <p className="font-body text-[14px] text-ink-dim max-w-sm leading-relaxed">
-          Select code in the editor and ask a question, or type freely about any
-          aspect of the project. The AI learns from your actual code.
+        <p className="max-w-sm text-sm leading-relaxed text-ink-muted">
+          Ask about the project or select code in Explorer to focus your question on a specific block.
         </p>
-      </div>
-
-      {/* Capability pills */}
-      <div className="flex flex-wrap gap-2 justify-center max-w-md">
-        {[
-          'Explain selected code',
-          'Trace function calls',
-          'Understand architecture',
-          'Analyze file structure',
-          'Find dependencies',
-          'Explain patterns',
-        ].map((cap) => (
-          <span
-            key={cap}
-            className="font-mono text-[10px] font-semibold uppercase tracking-widest
-              border border-ink/30 bg-paper-bright px-2.5 py-1 text-ink-dim"
-          >
-            {cap}
-          </span>
-        ))}
       </div>
     </div>
   )
 }
 
-export function ChatPanel({ messages, isStreaming }: ChatPanelProps) {
+export function ChatPanel({ messages }: ChatPanelProps) {
   const bottomRef = useRef<HTMLDivElement>(null)
 
   // Auto-scroll to bottom on new messages
@@ -56,16 +34,15 @@ export function ChatPanel({ messages, isStreaming }: ChatPanelProps) {
   }, [messages.length, messages[messages.length - 1]?.content?.length])
 
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="min-h-0 flex-1 overflow-y-auto">
       {messages.length === 0 ? (
         <EmptyState />
       ) : (
-        <div className="flex flex-col gap-6 px-6 py-6">
+        <div className="mx-auto flex max-w-4xl flex-col gap-6 px-4 py-6 sm:px-6">
           {messages.map((msg) => (
             <MessageBubble
               key={msg.id}
               message={msg}
-              isStreaming={msg.status === 'streaming'}
             />
           ))}
           <div ref={bottomRef} />

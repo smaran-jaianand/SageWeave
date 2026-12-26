@@ -1,7 +1,9 @@
+import { useState, useEffect } from 'react'
 import {
   FileSearch, FolderSearch, Network, Layers, BookOpen,
-  ArrowRight, Clock, Star,
+  ArrowRight, Clock, Trash2,
 } from 'lucide-react'
+import { useProject } from '@/context/ProjectContext'
 
 interface QuickAction {
   id: string
@@ -53,23 +55,45 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ]
 
-const RECENT_QUERIES = [
-  { id: '1', text: 'Explain the authentication flow with OAuth 2.0', time: '14:32' },
-  { id: '2', text: 'Generate dependency diagram for microservices', time: '11:15' },
-  { id: '3', text: 'How is error handling structured in the API?', time: 'Yesterday' },
-]
-
 interface QuickActionsPanelProps {
   onAction?: (action: QuickAction) => void
   onRecentQuery?: (query: string) => void
 }
 
 export function QuickActionsPanel({ onAction, onRecentQuery }: QuickActionsPanelProps) {
+  const { project } = useProject()
+  const projectName = project?.name || 'default'
+  const storageKey = `sageweave_recent_queries_${projectName}`
+
+  const [recentQueries, setRecentQueries] = useState<string[]>([])
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(storageKey)
+      if (stored) {
+        setRecentQueries(JSON.parse(stored))
+      } else {
+        setRecentQueries([])
+      }
+    } catch {
+      setRecentQueries([])
+    }
+  }, [storageKey])
+
+  const handleClearHistory = () => {
+    setRecentQueries([])
+    try {
+      localStorage.removeItem(storageKey)
+    } catch {
+      /* ignore */
+    }
+  }
+
   return (
-    <div className="flex flex-col h-full overflow-y-auto">
-      {/* Quick Actions */}
+    <div className="flex flex-col h-full overflow-y-auto bg-paper">
+      {/* Quick Actions Section */}
       <div className="border-b border-ink/20">
-        <div className="px-4 py-2.5 border-b border-ink/10">
+        <div className="px-4 py-2.5 border-b border-ink/10 bg-paper-bright">
           <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-muted">
             Quick Actions
           </span>
@@ -78,7 +102,7 @@ export function QuickActionsPanel({ onAction, onRecentQuery }: QuickActionsPanel
           <button
             key={id}
             id={`quick-action-${id}`}
-            onClick={() => onAction?.({ id, icon: Icon, label, description, ...rest } as QuickAction)}
+            onClick={() => onAction?.({ id, icon: Icon, label, description, command, ...rest } as QuickAction)}
             className="w-full flex items-start gap-3 px-4 py-3 hover:bg-paper-dim
               border-b border-ink/10 last:border-0 transition-colors text-left group"
           >
@@ -106,30 +130,54 @@ export function QuickActionsPanel({ onAction, onRecentQuery }: QuickActionsPanel
         ))}
       </div>
 
-      {/* Recent queries */}
-      <div>
-        <div className="px-4 py-2.5 border-b border-ink/10 flex items-center gap-2">
-          <Clock size={11} strokeWidth={2} className="text-ink-muted" />
-          <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-muted">
-            Recent
-          </span>
+      {/* Recent Queries Section */}
+      <div className="flex-1 flex flex-col min-h-0">
+        <div className="px-4 py-2.5 border-b border-ink/10 flex items-center justify-between bg-paper-bright">
+          <div className="flex items-center gap-1.5">
+            <Clock size={11} strokeWidth={2} className="text-ink-muted" />
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-ink-muted">
+              Recent Queries
+            </span>
+          </div>
+          {recentQueries.length > 0 && (
+            <button
+              onClick={handleClearHistory}
+              className="text-ink-muted hover:text-accent-red transition-colors p-1"
+              title="Clear recent queries"
+            >
+              <Trash2 size={10} />
+            </button>
+          )}
         </div>
-        {RECENT_QUERIES.map((q) => (
-          <button
-            key={q.id}
-            onClick={() => onRecentQuery?.(q.text)}
-            className="w-full flex items-start gap-2 px-4 py-2.5 hover:bg-paper-dim
-              border-b border-ink/10 last:border-0 transition-colors text-left group"
-          >
-            <span className="font-mono text-[9px] text-ink-muted flex-shrink-0 mt-0.5 w-12">
-              {q.time}
-            </span>
-            <span className="font-body text-[12px] text-ink-dim group-hover:text-ink
-              transition-colors leading-snug line-clamp-2">
-              {q.text}
-            </span>
-          </button>
-        ))}
+
+        <div className="flex-1 overflow-y-auto">
+          {recentQueries.length === 0 ? (
+            <div className="px-4 py-6 flex flex-col items-center gap-1.5 text-center">
+              <span className="font-mono text-[10px] uppercase tracking-widest text-ink-muted">No history yet</span>
+              <p className="font-body text-[11px] text-ink-muted leading-snug">
+                Your past queries will appear here once you start chatting.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-ink/10">
+              {recentQueries.map((query, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => onRecentQuery?.(query)}
+                  className="w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-paper-dim transition-colors group"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono text-[10px] text-ink-muted group-hover:text-accent-yellow">›</span>
+                    <span className="font-mono text-[11px] text-ink group-hover:font-semibold truncate">
+                      {query}
+                    </span>
+                  </div>
+                  <ArrowRight size={10} className="text-ink-muted opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )

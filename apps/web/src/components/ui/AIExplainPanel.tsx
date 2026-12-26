@@ -4,6 +4,7 @@ import {
   ChevronDown, ChevronRight, Copy, CheckCheck, RotateCcw, BookOpen,
 } from 'lucide-react'
 import type { ExplainMessage, ExplainRequest } from '@/hooks/useCodeExplain'
+import type { AudienceLevel } from '@/services/chat/providerSettings'
 
 // ─── Tiny Markdown renderer ───────────────────────────────────────────────────
 // Handles: **bold**, `inline code`, ```code blocks```, - bullets, | tables
@@ -155,13 +156,16 @@ interface AIExplainPanelProps {
   current:     ExplainMessage | null
   history:     ExplainMessage[]
   isStreaming: boolean
+  audienceLevel: AudienceLevel
+  onAudienceChange: (level: AudienceLevel) => void
   onDismiss:   () => void
   onReExplain: (req: ExplainRequest) => void
   onOpenInChat:(msg: ExplainMessage) => void
 }
 
 export function AIExplainPanel({
-  current, history, isStreaming, onDismiss, onReExplain, onOpenInChat,
+  current, history, isStreaming, audienceLevel, onAudienceChange,
+  onDismiss, onReExplain, onOpenInChat,
 }: AIExplainPanelProps) {
   const bottomRef              = useRef<HTMLDivElement>(null)
   const [copied, setCopied]    = useState(false)
@@ -192,7 +196,7 @@ export function AIExplainPanel({
           <Sparkles size={12} className="text-accent-yellow" />
           <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink">AI Explain</span>
           {isStreaming && (
-            <span className="font-mono text-[9px] text-accent-yellow animate-pulse">● live</span>
+            <span className="font-mono text-[9px] text-accent-yellow animate-pulse">● working</span>
           )}
           {!isStreaming && displayMsg?.durationMs && (
             <span className="font-mono text-[9px] text-ink-muted flex items-center gap-1">
@@ -216,7 +220,10 @@ export function AIExplainPanel({
               <button title="Copy" onClick={copyText} className="w-6 h-6 flex items-center justify-center hover:bg-paper-dim text-ink-muted">
                 {copied ? <CheckCheck size={11} className="text-[#4EC9B0]" /> : <Copy size={11} />}
               </button>
-              <button title="Re-run" onClick={() => { setHistMsg(null); onReExplain(displayMsg.request) }} className="w-6 h-6 flex items-center justify-center hover:bg-paper-dim text-ink-muted">
+              <button title="Re-run" onClick={() => {
+                setHistMsg(null)
+                onReExplain({ ...displayMsg.request, audienceLevel })
+              }} className="w-6 h-6 flex items-center justify-center hover:bg-paper-dim text-ink-muted">
                 <RotateCcw size={11} />
               </button>
             </>
@@ -225,6 +232,29 @@ export function AIExplainPanel({
             <X size={11} />
           </button>
         </div>
+      </div>
+
+      <div className="flex items-center gap-2 px-3 py-1.5 border-b border-ink/10 bg-paper-dim flex-shrink-0">
+        <label className="flex items-center gap-1.5">
+          <span className="font-mono text-[8px] uppercase tracking-widest text-ink-muted">Level</span>
+          <select
+            aria-label="Explanation level"
+            value={audienceLevel}
+            disabled={isStreaming}
+            onChange={event => onAudienceChange(event.target.value as AudienceLevel)}
+            className="border border-ink/30 bg-paper-bright px-1.5 py-0.5 font-mono text-[9px] font-semibold text-ink outline-none disabled:opacity-50"
+          >
+            <option value="junior">Simple</option>
+            <option value="mid">Balanced</option>
+            <option value="senior">Advanced</option>
+            <option value="expert">Expert</option>
+          </select>
+        </label>
+        {displayMsg?.provider && (
+          <span className="ml-auto font-mono text-[8px] text-ink-muted truncate" title={`${displayMsg.provider} · ${displayMsg.model ?? ''}`}>
+            {displayMsg.provider} · {displayMsg.model ?? 'default'}{displayMsg.cacheHit ? ' · cached' : ''}
+          </span>
+        )}
       </div>
 
       {/* Selected code snippet preview */}
@@ -266,6 +296,15 @@ export function AIExplainPanel({
           {displayMsg && (
             <>
               {renderMd(displayMsg.explanation)}
+              {displayMsg.citations && displayMsg.citations.length > 0 && (
+                <div className="mt-2 pt-2 border-t border-ink/10 flex flex-wrap gap-1">
+                  {displayMsg.citations.slice(0, 4).map((citation, index) => (
+                    <span key={`${citation.file}:${citation.startLine}:${index}`} className="font-mono text-[8px] text-accent-blue border border-accent-blue/30 px-1.5 py-0.5">
+                      {citation.file}:{citation.startLine}
+                    </span>
+                  ))}
+                </div>
+              )}
               {isStreaming && (
                 <span className="inline-block w-1 h-3.5 bg-accent-yellow animate-pulse ml-0.5 translate-y-1" />
               )}
@@ -280,7 +319,7 @@ export function AIExplainPanel({
         <div className="border-t border-ink/10 px-3 py-2 flex items-center justify-between flex-shrink-0 bg-paper-bright">
           <span className="font-mono text-[9px] text-ink-muted flex items-center gap-1">
             <Zap size={9} className="text-accent-yellow" />
-            ~{displayMsg.tokensOut ?? 0} tokens
+            {displayMsg.tokensIn ? `${displayMsg.tokensIn} in · ` : ''}{displayMsg.tokensOut ?? 0} out
           </span>
           <button
             id="explain-open-in-chat-btn"

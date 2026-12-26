@@ -1,85 +1,105 @@
 import { useState, useEffect, useCallback } from 'react'
 import { AppShell } from '@/components/layout/AppShell'
 import { OllamaPanel } from '@/components/overview/OllamaPanel'
-import {
-  Settings, Cpu, Code2, Keyboard, Sliders,
-  Save, RotateCcw, Check, AlertCircle, Eye, EyeOff,
-  ChevronRight, Zap, Globe, Lock, Sun, Moon,
-  Minus, Plus, AlignLeft, WrapText, Palette,
+import { useProject } from '@/context/ProjectContext'
+import { Settings, Cpu, Code2, Keyboard,
+  Save, RotateCcw, Check, Eye, EyeOff,
+  Zap,
+  Minus, Plus,
 } from 'lucide-react'
+import {  applyApplicationTheme,
+  notifySettingsChanged,
+  SETTINGS_STORAGE_KEY,
+  DEFAULT_EDITOR_PREFERENCES,
+  type EditorPreferences,
+  type ThemePreference,
+} from '@/services/settings/appPreferences'
 
 // ─── Settings schema & localStorage ──────────────────────────────────────────
 export interface AppSettings {
   // General
   projectName:    string
   audienceLevel:  'junior' | 'mid' | 'senior' | 'expert'
-  explainDepth:   'brief' | 'detailed' | 'exhaustive'
-  theme:          'light' | 'dark' | 'system'
+  theme:          ThemePreference
 
   // AI / Models
-  primaryProvider:  'anthropic' | 'openai' | 'ollama' | 'custom'
+  primaryProvider:  'auto' | 'anthropic' | 'openai' | 'google' | 'mistral' | 'groq' | 'cohere' | 'azure' | 'ollama' | 'custom'
+  activeModel:      string | null
   anthropicKey:     string
   openaiKey:        string
+  googleKey:        string
+  mistralKey:       string
+  groqKey:          string
+  cohereKey:        string
+  azureKey:         string
+  azureEndpoint:    string
   customEndpoint:   string
-  activeLocalModel: string | null
-  streamResponses:  boolean
-  maxTokens:        number
+  ollamaModel:       string | null
 
   // Editor
   fontSize:       number
   tabWidth:       2 | 4
   wordWrap:       boolean
-  syntaxTheme:    'vscode-dark' | 'monokai' | 'github-light' | 'dracula'
+  syntaxTheme:    EditorPreferences['syntaxTheme']
   showLineNums:   boolean
   showMinimap:    boolean
 
   // Privacy
-  telemetry:    boolean
   saveHistory:  boolean
 }
 
 const DEFAULTS: AppSettings = {
-  projectName:    'Project Alpha',
+  projectName:    '',
   audienceLevel:  'mid',
-  explainDepth:   'detailed',
   theme:          'light',
-  primaryProvider: 'anthropic',
+  primaryProvider: 'auto',
+  activeModel:    null,
   anthropicKey:   '',
   openaiKey:      '',
+  googleKey:      '',
+  mistralKey:     '',
+  groqKey:        '',
+  cohereKey:      '',
+  azureKey:       '',
+  azureEndpoint:  '',
   customEndpoint: '',
-  activeLocalModel: null,
-  streamResponses: true,
-  maxTokens:      4096,
+  ollamaModel:       null,
   fontSize:       13,
   tabWidth:       2,
   wordWrap:       false,
-  syntaxTheme:    'vscode-dark',
+  syntaxTheme:    DEFAULT_EDITOR_PREFERENCES.syntaxTheme,
   showLineNums:   true,
   showMinimap:    false,
-  telemetry:      true,
   saveHistory:    true,
 }
 
 function loadSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem('app-settings')
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY)
     if (!raw) return DEFAULTS
-    return { ...DEFAULTS, ...JSON.parse(raw) }
+    const stored = JSON.parse(raw) as Partial<AppSettings> & { activeLocalModel?: string | null }
+    // Keep the initial Local LLM implementation's saved selection working.
+    return {
+      ...DEFAULTS,
+      ...stored,
+      ollamaModel: stored.ollamaModel ?? stored.activeLocalModel ?? null,
+    }
   } catch { return DEFAULTS }
 }
 
 function saveSettings(s: AppSettings) {
-  localStorage.setItem('app-settings', JSON.stringify(s))
+  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(s))
+  notifySettingsChanged()
 }
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 function SectionHeader({ children }: { children: React.ReactNode }) {
   return (
-    <div className="px-6 pt-6 pb-2">
-      <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-ink-muted border-b border-ink/10 pb-2">
+    <div className="px-4 pb-2 pt-6 sm:px-6">
+      <h2 className="border-b border-outline pb-3 font-heading text-lg font-bold text-ink">
         {children}
-      </p>
+      </h2>
     </div>
   )
 }
@@ -88,12 +108,12 @@ function SettingRow({
   label, sublabel, children,
 }: { label: string; sublabel?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-4 px-6 py-3 hover:bg-paper-dim/50 transition-colors">
-      <div className="min-w-0 flex-shrink pt-0.5">
-        <p className="font-body text-[13px] font-medium text-ink">{label}</p>
-        {sublabel && <p className="font-body text-[11px] text-ink-muted mt-0.5 leading-snug">{sublabel}</p>}
+    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-b border-outline/55 px-4 py-3.5 sm:px-6">
+      <div className="min-w-[min(100%,160px)] flex-1 pt-0.5">
+        <p className="text-sm font-semibold text-ink">{label}</p>
+        {sublabel && <p className="mt-1 text-xs leading-snug text-ink-muted">{sublabel}</p>}
       </div>
-      <div className="flex-shrink-0">{children}</div>
+      <div className="max-w-full">{children}</div>
     </div>
   )
 }
@@ -104,12 +124,12 @@ function Toggle({
   return (
     <button
       onClick={() => onChange(!value)}
-      className={`relative w-10 h-5 border-2 border-ink transition-colors flex-shrink-0 ${value ? 'bg-ink' : 'bg-paper-dim'}`}
+      className={`relative h-[22px] w-10 shrink-0 rounded-full border border-outline transition-colors ${value ? 'bg-accent-signal' : 'bg-paper-dim'}`}
       role="switch"
       aria-checked={value}
     >
       <span
-        className={`absolute top-0.5 w-3 h-3 bg-accent-yellow transition-all ${value ? 'left-[18px]' : 'left-0.5'}`}
+        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-paper-bright shadow-sm transition-transform ${value ? 'translate-x-[18px]' : ''}`}
       />
     </button>
   )
@@ -119,15 +139,15 @@ function SegmentedControl<T extends string>({
   options, value, onChange,
 }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
   return (
-    <div className="flex border-2 border-ink">
+    <div className="flex max-w-full flex-wrap gap-0.5 rounded-md border border-outline bg-paper p-0.5">
       {options.map(opt => (
         <button
           key={opt.value}
           onClick={() => onChange(opt.value)}
+          aria-pressed={value === opt.value}
           className={`
-            flex-1 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider
-            border-r last:border-r-0 border-ink/40 transition-colors whitespace-nowrap
-            ${value === opt.value ? 'bg-ink text-paper-bright' : 'bg-paper text-ink-muted hover:bg-paper-dim'}
+            flex-1 whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-semibold transition-colors
+            ${value === opt.value ? 'bg-signal-soft text-accent-signal shadow-sm' : 'text-ink-muted hover:bg-paper-dim'}
           `}
         >
           {opt.label}
@@ -141,9 +161,10 @@ function NumberStepper({
   value, min, max, step = 1, onChange,
 }: { value: number; min: number; max: number; step?: number; onChange: (v: number) => void }) {
   return (
-    <div className="flex items-center border-2 border-ink">
+    <div className="flex items-center rounded border border-outline">
       <button
         onClick={() => onChange(Math.max(min, value - step))}
+        aria-label="Decrease value"
         className="w-7 h-7 flex items-center justify-center hover:bg-paper-dim border-r border-ink"
       >
         <Minus size={11} strokeWidth={2.5} />
@@ -153,6 +174,7 @@ function NumberStepper({
       </span>
       <button
         onClick={() => onChange(Math.min(max, value + step))}
+        aria-label="Increase value"
         className="w-7 h-7 flex items-center justify-center hover:bg-paper-dim border-l border-ink"
       >
         <Plus size={11} strokeWidth={2.5} />
@@ -166,7 +188,7 @@ function KeyInput({
 }: { value: string; onChange: (v: string) => void; masked?: boolean }) {
   const [show, setShow] = useState(false)
   return (
-    <div className="flex items-center gap-1 border-2 border-ink bg-paper-bright" style={{ width: 220 }}>
+    <div className="flex w-[220px] max-w-full items-center gap-1 rounded border border-outline bg-paper-bright focus-within:border-accent-blue">
       <input
         type={masked && !show ? 'password' : 'text'}
         value={value}
@@ -179,6 +201,7 @@ function KeyInput({
       {masked && (
         <button
           onClick={() => setShow(s => !s)}
+          aria-label={show ? 'Hide key' : 'Show key'}
           className="w-7 h-7 flex items-center justify-center text-ink-muted hover:text-ink flex-shrink-0"
         >
           {show ? <EyeOff size={12} /> : <Eye size={12} />}
@@ -194,15 +217,25 @@ function KeyInput({
 }
 
 // ─── Tab: General ─────────────────────────────────────────────────────────────
-function GeneralTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => void }) {
+function GeneralTab({
+  s, set, projectName, onProjectNameChange,
+}: {
+  s: AppSettings
+  set: <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => void
+  projectName?: string
+  onProjectNameChange: (name: string) => void
+}) {
   return (
     <div className="flex flex-col">
       <SectionHeader>Project</SectionHeader>
       <SettingRow label="Project Name" sublabel="Displayed in the sidebar and report headers">
         <input
           type="text"
-          value={s.projectName}
-          onChange={e => set('projectName', e.target.value)}
+          value={projectName ?? s.projectName}
+          onChange={e => {
+            set('projectName', e.target.value)
+            onProjectNameChange(e.target.value)
+          }}
           className="border-2 border-ink bg-paper-bright font-body text-[13px] text-ink px-3 py-1.5 outline-none focus:border-accent-blue w-[200px]"
         />
       </SettingRow>
@@ -221,36 +254,25 @@ function GeneralTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSetti
         />
       </SettingRow>
 
-      <SettingRow label="Explanation Depth" sublabel="Controls how thorough the AI explanation is">
-        <SegmentedControl
-          options={[
-            { value: 'brief',     label: 'Brief' },
-            { value: 'detailed',  label: 'Detailed' },
-            { value: 'exhaustive',label: 'Deep' },
-          ]}
-          value={s.explainDepth}
-          onChange={v => set('explainDepth', v)}
-        />
-      </SettingRow>
 
       <SectionHeader>Appearance</SectionHeader>
-      <SettingRow label="Theme" sublabel="Interface color scheme">
+      <SettingRow label="Reading Theme" sublabel="Warm paper by day, low-glare ink by night. Changes use a gentle page-turn transition.">
         <SegmentedControl
           options={[
-            { value: 'light',  label: '☀ Light' },
-            { value: 'dark',   label: '☾ Dark' },
+            { value: 'light',  label: '☀ Paper' },
+            { value: 'dark',   label: '☾ Ink' },
             { value: 'system', label: '⬡ System' },
           ]}
           value={s.theme}
-          onChange={v => set('theme', v)}
+          onChange={v => {
+            applyApplicationTheme(v, true)
+            set('theme', v)
+          }}
         />
       </SettingRow>
 
       <SectionHeader>Privacy</SectionHeader>
-      <SettingRow label="Anonymous Telemetry" sublabel="Help improve the product by sharing anonymous usage data">
-        <Toggle value={s.telemetry} onChange={v => set('telemetry', v)} />
-      </SettingRow>
-      <SettingRow label="Save Chat History" sublabel="Store conversation history locally between sessions">
+      <SettingRow label="Save Chat History" sublabel="Save project chats and their generated answers. With this off, current chats are temporary and previously saved chats stay on disk.">
         <Toggle value={s.saveHistory} onChange={v => set('saveHistory', v)} />
       </SettingRow>
     </div>
@@ -259,13 +281,33 @@ function GeneralTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSetti
 
 // ─── Tab: AI / Models ─────────────────────────────────────────────────────────
 const PROVIDERS = [
-  { id: 'anthropic', name: 'Anthropic Claude', icon: '◆', color: 'text-[#D4613A]', model: 'claude-sonnet-4-5' },
-  { id: 'openai',    name: 'OpenAI',           icon: '⬡', color: 'text-[#10A37F]', model: 'gpt-4o' },
-  { id: 'ollama',    name: 'Ollama (Local)',    icon: '⬢', color: 'text-[#4EC9B0]', model: 'local' },
-  { id: 'custom',    name: 'Custom Endpoint',   icon: '⟐', color: 'text-ink-muted', model: 'custom' },
+  { id: 'auto',      name: 'Auto (Recommended)', icon: '⚡', color: 'text-accent-yellow', model: 'Auto-detect key' },
+  { id: 'anthropic', name: 'Anthropic Claude',   icon: '◆', color: 'text-[#D4613A]', model: 'claude-sonnet-4-5' },
+  { id: 'openai',    name: 'OpenAI',             icon: '⬡', color: 'text-[#10A37F]', model: 'gpt-4o' },
+  { id: 'google',    name: 'Google Gemini',      icon: '✦', color: 'text-[#4285F4]', model: 'gemini-2.5-pro' },
+  { id: 'mistral',   name: 'Mistral AI',         icon: '⊛', color: 'text-[#F54E2C]', model: 'mistral-large' },
+  { id: 'groq',      name: 'Groq',               icon: '▲', color: 'text-[#F55036]', model: 'llama-3.3-70b' },
+  { id: 'cohere',    name: 'Cohere',             icon: '○', color: 'text-[#39594D]', model: 'command-r-plus' },
+  { id: 'azure',     name: 'Azure OpenAI',       icon: '☁', color: 'text-[#0078D4]', model: 'azure-gpt-4o' },
+  { id: 'ollama',    name: 'Ollama (Local)',      icon: '⬢', color: 'text-[#4EC9B0]', model: 'local' },
+  { id: 'custom',    name: 'Custom Endpoint',     icon: '⟐', color: 'text-ink-muted', model: 'custom' },
 ] as const
 
+const PROVIDER_MODEL_OPTIONS: Partial<Record<AppSettings['primaryProvider'], string[]>> = {
+  anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-5-mini'],
+  google: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+  mistral: ['mistral-small-latest', 'mistral-large-latest', 'codestral-latest'],
+  groq: ['llama-3.3-70b-versatile', 'qwen-qwq-32b'],
+  cohere: ['command-r', 'command-r-plus'],
+  azure: ['gpt-4o', 'gpt-4o-mini'],
+  custom: ['default-model'],
+}
+
 function AIModelsTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => void }) {
+  const modelOptions = PROVIDER_MODEL_OPTIONS[s.primaryProvider] ?? []
+  const selectedProvider = PROVIDERS.find(provider => provider.id === s.primaryProvider)
+
   return (
     <div className="flex flex-col">
       <SectionHeader>Primary Provider</SectionHeader>
@@ -273,7 +315,11 @@ function AIModelsTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSett
         {PROVIDERS.map(p => (
           <button
             key={p.id}
-            onClick={() => set('primaryProvider', p.id as AppSettings['primaryProvider'])}
+            onClick={() => {
+              set('primaryProvider', p.id as AppSettings['primaryProvider'])
+              if (p.id !== 'auto' && p.id !== 'ollama') set('activeModel', p.model)
+              if (p.id === 'ollama' && s.ollamaModel) set('activeModel', s.ollamaModel)
+            }}
             className={`
               flex items-start gap-3 p-3 border-2 text-left transition-all
               ${s.primaryProvider === p.id
@@ -297,40 +343,64 @@ function AIModelsTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSett
         ))}
       </div>
 
-      <SectionHeader>API Keys</SectionHeader>
-      {s.primaryProvider === 'anthropic' || s.primaryProvider !== 'ollama' ? (
-        <>
-          <SettingRow label="Anthropic API Key" sublabel="Required for Claude models">
-            <KeyInput value={s.anthropicKey} onChange={v => set('anthropicKey', v)} masked />
-          </SettingRow>
-          <SettingRow label="OpenAI API Key" sublabel="Required for GPT models">
-            <KeyInput value={s.openaiKey} onChange={v => set('openaiKey', v)} masked />
-          </SettingRow>
-          <SettingRow label="Custom Endpoint" sublabel="OpenAI-compatible API base URL">
-            <KeyInput value={s.customEndpoint} onChange={v => set('customEndpoint', v)} />
-          </SettingRow>
-        </>
+      <SectionHeader>Model Selection</SectionHeader>
+      {s.primaryProvider === 'auto' ? (
+        <SettingRow label="Model Selection" sublabel="Auto mode uses the first configured provider in its priority order.">
+          <span className="font-mono text-[10px] text-ink-muted border border-ink/30 px-3 py-1.5">Automatic</span>
+        </SettingRow>
+      ) : s.primaryProvider === 'ollama' ? (
+        <SettingRow label="Active Local Model" sublabel="Choose or pull a model from the Local LLMs tab.">
+          <span className="font-mono text-[10px] text-ink-muted border border-ink/30 px-3 py-1.5 max-w-[220px] truncate">
+            {s.ollamaModel ?? 'No local model selected'}
+          </span>
+        </SettingRow>
       ) : (
-        <div className="px-6 py-3">
-          <div className="border-2 border-[#4EC9B0] bg-[#4EC9B0]/10 px-4 py-3 flex items-center gap-3">
-            <span className="text-[#4EC9B0] text-[20px]">⬢</span>
-            <div>
-              <p className="font-mono text-[11px] font-bold text-ink">Ollama — No API key required</p>
-              <p className="font-body text-[11px] text-ink-muted mt-0.5">
-                Runs entirely on your machine at <code className="font-mono bg-paper-dim px-1">localhost:11434</code>
-              </p>
-            </div>
+        <SettingRow label="Model" sublabel={`Model used by ${selectedProvider?.name ?? 'the selected provider'}. You can enter a deployment name not listed here.`}>
+          <div className="border-2 border-ink bg-paper-bright w-[220px]">
+            <input
+              list="provider-model-options"
+              value={s.activeModel ?? ''}
+              onChange={event => set('activeModel', event.target.value || null)}
+              placeholder={selectedProvider?.model ?? 'Model name'}
+              className="w-full bg-transparent font-mono text-[11px] text-ink px-3 py-1.5 outline-none placeholder:text-ink-muted"
+              spellCheck={false}
+            />
+            <datalist id="provider-model-options">
+              {modelOptions.map(model => <option key={model} value={model} />)}
+            </datalist>
           </div>
-        </div>
+        </SettingRow>
       )}
 
-      <SectionHeader>Behavior</SectionHeader>
-      <SettingRow label="Stream Responses" sublabel="Show tokens as they arrive (vs waiting for full response)">
-        <Toggle value={s.streamResponses} onChange={v => set('streamResponses', v)} />
+      <SectionHeader>API Keys & Endpoints</SectionHeader>
+      <SettingRow label="Anthropic API Key" sublabel="Required for Claude models">
+        <KeyInput value={s.anthropicKey} onChange={v => set('anthropicKey', v)} masked />
       </SettingRow>
-      <SettingRow label="Max Output Tokens" sublabel="Maximum tokens per response (higher = more detailed)">
-        <NumberStepper value={s.maxTokens} min={512} max={16384} step={512} onChange={v => set('maxTokens', v)} />
+      <SettingRow label="OpenAI API Key" sublabel="Required for GPT models">
+        <KeyInput value={s.openaiKey} onChange={v => set('openaiKey', v)} masked />
       </SettingRow>
+      <SettingRow label="Google Gemini API Key" sublabel="Required for Gemini models">
+        <KeyInput value={s.googleKey} onChange={v => set('googleKey', v)} masked />
+      </SettingRow>
+      <SettingRow label="Mistral API Key" sublabel="Required for Mistral & Codestral">
+        <KeyInput value={s.mistralKey} onChange={v => set('mistralKey', v)} masked />
+      </SettingRow>
+      <SettingRow label="Groq API Key" sublabel="Required for fast Groq inference">
+        <KeyInput value={s.groqKey} onChange={v => set('groqKey', v)} masked />
+      </SettingRow>
+      <SettingRow label="Cohere API Key" sublabel="Required for Command models">
+        <KeyInput value={s.cohereKey} onChange={v => set('cohereKey', v)} masked />
+      </SettingRow>
+      <SettingRow label="Azure OpenAI Key" sublabel="Required for Azure OpenAI Service">
+        <KeyInput value={s.azureKey} onChange={v => set('azureKey', v)} masked />
+      </SettingRow>
+      <SettingRow label="Azure Endpoint" sublabel="Azure OpenAI Resource endpoint URL">
+        <KeyInput value={s.azureEndpoint} onChange={v => set('azureEndpoint', v)} />
+      </SettingRow>
+      <SettingRow label="Custom Endpoint" sublabel="OpenAI-compatible API base URL">
+        <KeyInput value={s.customEndpoint} onChange={v => set('customEndpoint', v)} />
+      </SettingRow>
+
     </div>
   )
 }
@@ -348,8 +418,11 @@ function LocalLLMsTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSet
       </div>
       <div className="flex-1 overflow-y-auto min-h-0 border-t border-ink/10">
         <OllamaPanel
-          activeModel={s.activeLocalModel}
-          onSelectModel={name => set('activeLocalModel', name)}
+          activeModel={s.ollamaModel}
+          onSelectModel={name => {
+            set('ollamaModel', name)
+            set('activeModel', name)
+          }}
         />
       </div>
     </div>
@@ -358,6 +431,7 @@ function LocalLLMsTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSet
 
 // ─── Tab: Editor ─────────────────────────────────────────────────────────────
 const SYNTAX_THEMES = [
+  { value: 'workspace', label: 'Match workspace', preview: 'var(--color-paper-bright)' },
   { value: 'vscode-dark',   label: 'VS Code Dark',   preview: '#1E1E1E' },
   { value: 'monokai',       label: 'Monokai',         preview: '#272822' },
   { value: 'github-light',  label: 'GitHub Light',    preview: '#FFFFFF' },
@@ -391,14 +465,15 @@ function EditorTab({ s, set }: { s: AppSettings; set: <K extends keyof AppSettin
       </SettingRow>
 
       <SectionHeader>Syntax Theme</SectionHeader>
-      <div className="px-6 py-3 grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 px-4 py-3 sm:grid-cols-2 sm:px-6">
         {SYNTAX_THEMES.map(t => (
           <button
             key={t.value}
             onClick={() => set('syntaxTheme', t.value as AppSettings['syntaxTheme'])}
+            aria-pressed={s.syntaxTheme === t.value}
             className={`
-              flex items-center gap-2.5 px-3 py-2.5 border-2 text-left transition-all
-              ${s.syntaxTheme === t.value ? 'border-ink' : 'border-ink/30 hover:border-ink/60'}
+              flex items-center gap-2.5 rounded-md border px-3 py-2.5 text-left transition-colors
+              ${s.syntaxTheme === t.value ? 'border-accent-signal/40 bg-signal-soft' : 'border-outline hover:bg-paper-dim'}
             `}
           >
             <span
@@ -428,6 +503,13 @@ const SHORTCUTS = [
   { section: 'Explain',  keys: [['Open in Chat'], ['Send explanation to Overview chat']] },
   { section: 'Nav',      keys: [['Ctrl', '1'], ['Go to Overview']] },
   { section: 'Nav',      keys: [['Ctrl', '2'], ['Go to Explorer']] },
+  { section: 'Nav',      keys: [['Ctrl', '3'], ['Go to Graph']] },
+  { section: 'Nav',      keys: [['Ctrl', '4'], ['Go to Analyses']] },
+  { section: 'Nav',      keys: [['Ctrl', '5'], ['Go to Sensor Data']] },
+  { section: 'Nav',      keys: [['Ctrl', '6'], ['Go to Git Tracking']] },
+  { section: 'Nav',      keys: [['Ctrl', '7'], ['Go to Project Metrics']] },
+  { section: 'Nav',      keys: [['Ctrl', ','], ['Open Settings']] },
+  { section: 'Nav',      keys: [['Shift', 'F10'], ['Open workspace actions in the page content']] },
   { section: 'Terminal', keys: [['Ctrl', 'C'], ['Interrupt running process']] },
   { section: 'Terminal', keys: [['Tab'], ['Autocomplete']] },
 ] as const
@@ -451,7 +533,7 @@ function KeybindingsTab() {
                 <div key={i} className="flex items-center justify-between py-2 border-b border-ink/10 last:border-0">
                   <span className="font-body text-[12px] text-ink-dim">{desc}</span>
                   <div className="flex items-center gap-1">
-                    {(Array.isArray(keysArr) ? keysArr : [keysArr]).map((k, j) => (
+                    {(keysArr as readonly string[]).map((k, j) => (
                       k === '+' || k === 'then'
                         ? <span key={j} className="font-mono text-[10px] text-ink-muted">{k}</span>
                         : <kbd key={j} className="font-mono text-[10px] px-1.5 py-0.5 border border-ink/40 bg-paper-dim text-ink">{k}</kbd>
@@ -479,6 +561,7 @@ const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
 ]
 
 export function SettingsPage() {
+  const { project, renameProject } = useProject()
   const [settings, setSettings]  = useState<AppSettings>(loadSettings)
   const [activeTab, setActiveTab] = useState<TabId>('general')
   const [saved, setSaved]         = useState(false)
@@ -499,9 +582,19 @@ export function SettingsPage() {
 
   const handleReset = useCallback(() => {
     setSettings(DEFAULTS)
+    applyApplicationTheme(DEFAULTS.theme, true)
     setDirty(true)
     setSaved(false)
   }, [])
+
+  // The project name belongs to the active workspace; mirror it into the
+  // persisted settings so a reopened Settings page always shows the truth.
+  useEffect(() => {
+    if (!project?.name) return
+    setSettings((current) => current.projectName === project.name
+      ? current
+      : { ...current, projectName: project.name })
+  }, [project?.name])
 
   // Auto-save on tab change
   useEffect(() => {
@@ -512,91 +605,48 @@ export function SettingsPage() {
 
   return (
     <AppShell topbarTitle="Settings">
-      <div className="flex h-full overflow-hidden">
-
-        {/* ── Left nav ─────────────────────────────────────────────────────── */}
-        <div className="w-[200px] flex-shrink-0 border-r-2 border-ink flex flex-col bg-paper overflow-hidden">
-          <div className="px-4 pt-5 pb-3 border-b border-ink/20 flex-shrink-0">
-            <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-ink-muted">Settings</p>
-            <p className="font-heading font-bold text-[22px] text-ink mt-1 leading-none">Config</p>
+      <div className="flex h-full flex-col overflow-hidden bg-paper">
+        <header className="shrink-0 border-b border-outline bg-paper-bright">
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 pb-3 pt-5 sm:px-6">
+            <h1 className="font-heading text-3xl font-bold tracking-tight">Settings</h1>
+            <div className="flex items-center gap-2">
+              <span className="hidden text-xs text-ink-muted sm:inline" role="status">
+                {saved ? 'Saved' : dirty ? 'Unsaved changes' : ''}
+              </span>
+              <button onClick={handleReset} className="btn btn-outline px-2.5 py-1.5 text-xs">
+                <RotateCcw size={13} /> Reset
+              </button>
+              <button onClick={handleSave} className="btn btn-primary px-2.5 py-1.5 text-xs">
+                {saved ? <><Check size={13} /> Saved</> : <><Save size={13} /> Save</>}
+              </button>
+            </div>
           </div>
-          <nav className="flex flex-col flex-1 py-2">
+          <nav aria-label="Settings sections" className="mx-auto flex max-w-5xl gap-1 overflow-x-auto px-4 pb-3 sm:px-6">
             {TABS.map(tab => (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`
-                  flex items-center gap-3 px-4 py-3 text-left font-mono text-[11px] font-medium
-                  border-l-2 transition-all
-                  ${activeTab === tab.id
-                    ? 'border-l-ink bg-ink text-paper-bright'
-                    : 'border-l-transparent text-ink-dim hover:bg-paper-dim hover:text-ink'
-                  }
-                `}
+                aria-pressed={activeTab === tab.id}
+                className={'flex shrink-0 items-center gap-2 rounded px-3 py-2 text-sm font-semibold transition-colors ' +
+                  (activeTab === tab.id ? 'bg-signal-soft text-accent-signal' : 'text-ink-muted hover:bg-paper-dim hover:text-ink')}
               >
-                <span className={activeTab === tab.id ? 'text-accent-yellow' : 'text-ink-muted'}>
-                  {tab.icon}
-                </span>
+                {tab.icon}
                 {tab.label}
-                {activeTab === tab.id && <ChevronRight size={10} className="ml-auto text-accent-yellow" />}
               </button>
             ))}
           </nav>
+        </header>
 
-          {/* Save / Reset buttons */}
-          <div className="border-t-2 border-ink p-3 flex flex-col gap-2 flex-shrink-0">
-            <button
-              onClick={handleSave}
-              className={`
-                btn w-full justify-center text-[11px] py-2
-                ${saved ? 'btn-primary' : dirty ? 'btn-primary' : 'btn-outline opacity-60'}
-              `}
-            >
-              {saved ? <><Check size={12} /> Saved</> : <><Save size={12} /> Save</>}
-            </button>
-            <button
-              onClick={handleReset}
-              className="btn btn-outline w-full justify-center text-[11px] py-2 text-accent-red border-accent-red/40 hover:border-accent-red"
-            >
-              <RotateCcw size={12} /> Reset
-            </button>
-          </div>
-        </div>
-
-        {/* ── Content area ────────────────────────────────────────────────── */}
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-
-          {/* Tab header bar */}
-          <div className="flex items-center justify-between px-6 py-4 border-b-2 border-ink bg-paper flex-shrink-0">
-            <div className="flex items-center gap-3">
-              <span className="text-accent-yellow">
-                {TABS.find(t => t.id === activeTab)?.icon}
-              </span>
-              <h1 className="font-heading font-bold text-[24px] text-ink leading-none">
-                {TABS.find(t => t.id === activeTab)?.label}
-              </h1>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-6">
+          <div className="mx-auto flex min-h-full max-w-5xl flex-col overflow-hidden rounded-lg border border-outline bg-paper-bright shadow-sm">
+            <div className="border-b border-outline px-4 py-4 sm:px-6">
+              <h2 className="font-heading text-xl font-bold tracking-tight">{TABS.find(t => t.id === activeTab)?.label}</h2>
             </div>
-            <div className="flex items-center gap-3">
-              {dirty && !saved && (
-                <span className="font-mono text-[10px] text-accent-yellow flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-accent-yellow" />
-                  Unsaved changes
-                </span>
-              )}
-              {saved && (
-                <span className="font-mono text-[10px] text-[#4EC9B0] flex items-center gap-1.5 animate-fadein">
-                  <Check size={11} /> Saved
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Tab content */}
-          <div className={`flex-1 overflow-y-auto min-h-0 ${activeTab === 'local-llms' ? 'flex flex-col' : ''}`}>
-            {activeTab === 'general'     && <GeneralTab     {...tabProps} />}
-            {activeTab === 'ai'          && <AIModelsTab    {...tabProps} />}
-            {activeTab === 'local-llms'  && <LocalLLMsTab   {...tabProps} />}
-            {activeTab === 'editor'      && <EditorTab      {...tabProps} />}
+            {activeTab === 'general' && <GeneralTab {...tabProps} projectName={project?.name} onProjectNameChange={renameProject} />}
+            {activeTab === 'ai' && <AIModelsTab {...tabProps} />}
+            {activeTab === 'local-llms' && <LocalLLMsTab {...tabProps} />}
+            {activeTab === 'editor' && <EditorTab {...tabProps} />}
             {activeTab === 'keybindings' && <KeybindingsTab />}
           </div>
         </div>

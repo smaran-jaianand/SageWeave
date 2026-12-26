@@ -1,8 +1,8 @@
 import {
   useState, useRef, useEffect, useCallback, useMemo,
-  type KeyboardEvent as ReactKBEvent,
+  type SetStateAction,
 } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { AppShell } from '@/components/layout/AppShell'
 import { FileTree, type FileTreeNode } from '@/components/ui/FileTree'
 import { ContextMenu } from '@/components/ui/ContextMenu'
@@ -10,15 +10,26 @@ import { XTermPanel } from '@/components/ui/XTermPanel'
 import { SelectionHint } from '@/components/ui/SelectionHint'
 import { AIExplainPanel } from '@/components/ui/AIExplainPanel'
 import { useResize } from '@/hooks/useResize'
+import { useProjectScopedState } from '@/hooks/useProjectScopedState'
 import { useCodeExplain } from '@/hooks/useCodeExplain'
+import { useEditorPreferences } from '@/hooks/useEditorPreferences'
 import type { ExplainMessage } from '@/hooks/useCodeExplain'
+import { useProject } from '@/context/ProjectContext'
+import type { IndexedFile } from '@/services/rag/indexer'
+import { recordBackendHistory } from '@/services/rag/backendClient'
+import {
+  getChatSettings,
+  saveAudienceLevel,
+  type AudienceLevel,
+} from '@/services/chat/providerSettings'
 import {
   RefreshCw, X, GitBranch, Terminal, AlertCircle,
   Search, ChevronRight, ArrowRight, Lock, Box, Braces,
   Hash, AlignLeft, CheckCircle, Info, PanelRight, PanelBottom,
-  Save, Trash2, FilePlus, FolderPlus, Edit3, SplitSquareHorizontal,
+  Save, Trash2, FilePlus, FolderPlus, Edit3,
   Sparkles,
 } from 'lucide-react'
+import { CodeEditor, type SelectionState } from '@/components/ui/CodeEditor'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type SymbolKind = 'function' | 'class' | 'interface' | 'type' | 'const' | 'export'
@@ -33,478 +44,55 @@ interface InspectorData {
   problems: { msg: string; line: number; severity: 'error' | 'warn' }[]
 }
 
-// ─── Syntax highlighter ───────────────────────────────────────────────────────
-const KEYWORDS = new Set([
-  'const','let','var','function','class','import','export','from','return',
-  'if','else','for','while','try','catch','throw','new','this','type',
-  'interface','async','await','void','null','undefined','true','false','in',
-  'of','default','extends','implements','readonly','private','public',
-  'protected','static','abstract','declare','namespace','enum','as',
-  'typeof','instanceof','break','continue','switch','case','do','delete',
-])
-
-function escHtml(s: string) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-}
-
-function highlightCode(code: string, lang: string): string {
-  if (lang === 'JSON') {
-    return escHtml(code)
-      .replace(/"(?:[^"\\]|\\.)*"/g, m => `<span class="code-str">${m}</span>`)
-      .replace(/\b(true|false|null)\b/g, m => `<span class="code-kw">${m}</span>`)
-      .replace(/\b\d+\.?\d*\b/g, m => `<span class="code-num">${m}</span>`)
-  }
-  if (lang === 'Markdown') return escHtml(code)
-
-  // TypeScript / JS — character-level tokenizer
-  const out: string[] = []
-  let i = 0
-  while (i < code.length) {
-    // Line comment
-    if (code[i] === '/' && code[i+1] === '/') {
-      const end = code.indexOf('\n', i)
-      const chunk = end === -1 ? code.slice(i) : code.slice(i, end)
-      out.push(`<span class="code-cmt">${escHtml(chunk)}</span>`)
-      i = end === -1 ? code.length : end
-      continue
-    }
-    // Block comment
-    if (code[i] === '/' && code[i+1] === '*') {
-      const end = code.indexOf('*/', i + 2)
-      const chunk = end === -1 ? code.slice(i) : code.slice(i, end + 2)
-      out.push(`<span class="code-cmt">${escHtml(chunk)}</span>`)
-      i = end === -1 ? code.length : end + 2
-      continue
-    }
-    // String literals
-    if (code[i] === '"' || code[i] === "'" || code[i] === '`') {
-      const q = code[i]; let j = i + 1
-      while (j < code.length) {
-        if (code[j] === '\\') { j += 2; continue }
-        if (code[j] === q) { j++; break }
-        j++
-      }
-      out.push(`<span class="code-str">${escHtml(code.slice(i, j))}</span>`)
-      i = j; continue
-    }
-    // Hex number
-    if (code[i] === '0' && code[i+1] === 'x') {
-      let j = i + 2
-      while (j < code.length && /[0-9a-fA-F]/.test(code[j])) j++
-      out.push(`<span class="code-num">${escHtml(code.slice(i, j))}</span>`)
-      i = j; continue
-    }
-    // Decimal number (only if preceded by non-identifier char)
-    if (/\d/.test(code[i]) && (i === 0 || !/[a-zA-Z_$]/.test(code[i-1]))) {
-      let j = i
-      while (j < code.length && /[\d.]/.test(code[j])) j++
-      out.push(`<span class="code-num">${escHtml(code.slice(i, j))}</span>`)
-      i = j; continue
-    }
-    // Identifier
-    if (/[a-zA-Z_$]/.test(code[i])) {
-      let j = i
-      while (j < code.length && /[a-zA-Z0-9_$]/.test(code[j])) j++
-      const word = code.slice(i, j)
-      if (KEYWORDS.has(word)) {
-        out.push(`<span class="code-kw">${escHtml(word)}</span>`)
-      } else if (/^[A-Z]/.test(word)) {
-        out.push(`<span class="code-type">${escHtml(word)}</span>`)
-      } else {
-        // Function if followed by (
-        let k = j
-        while (k < code.length && code[k] === ' ') k++
-        if (code[k] === '(') out.push(`<span class="code-fn">${escHtml(word)}</span>`)
-        else out.push(escHtml(word))
-      }
-      i = j; continue
-    }
-    out.push(escHtml(code[i]))
-    i++
-  }
-  return out.join('')
-}
-
-// ─── Initial file tree ────────────────────────────────────────────────────────
-const INITIAL_TREE: FileTreeNode[] = [
-  {
-    id: 'src', name: 'src', type: 'folder', children: [
-      { id: 'src/config.ts',  name: 'config.ts',  type: 'file' },
-      { id: 'src/main.ts',    name: 'main.ts',    type: 'file' },
-      {
-        id: 'src/utils', name: 'utils', type: 'folder', children: [
-          { id: 'src/utils/hash.ts',   name: 'hash.ts',   type: 'file' },
-          { id: 'src/utils/format.ts', name: 'format.ts', type: 'file' },
-          { id: 'src/utils/logger.ts', name: 'logger.ts', type: 'file' },
-        ],
-      },
-      {
-        id: 'src/core', name: 'core', type: 'folder', children: [
-          { id: 'src/core/system.ts',    name: 'system.ts',    type: 'file' },
-          { id: 'src/core/scheduler.ts', name: 'scheduler.ts', type: 'file' },
-          { id: 'src/core/event-bus.ts', name: 'event-bus.ts', type: 'file' },
-        ],
-      },
-      {
-        id: 'src/engine', name: 'engine', type: 'folder', children: [
-          { id: 'src/engine/graphics.ts', name: 'graphics.ts', type: 'file' },
-          { id: 'src/engine/physics.ts',  name: 'physics.ts',  type: 'file' },
-        ],
-      },
-      {
-        id: 'src/components', name: 'components', type: 'folder', children: [
-          { id: 'src/components/App.tsx',   name: 'App.tsx',   type: 'file' },
-          { id: 'src/components/Shell.tsx', name: 'Shell.tsx', type: 'file' },
-        ],
-      },
-      { id: 'src/types.ts', name: 'types.ts', type: 'file' },
-    ],
-  },
-  {
-    id: 'tests', name: 'tests', type: 'folder', children: [
-      { id: 'tests/scanner.test.ts', name: 'scanner.test.ts', type: 'file' },
-      { id: 'tests/system.test.ts',  name: 'system.test.ts',  type: 'file' },
-    ],
-  },
-  { id: 'package.json',  name: 'package.json',  type: 'file' },
-  { id: 'tsconfig.json', name: 'tsconfig.json', type: 'file' },
-  { id: 'README.md',     name: 'README.md',     type: 'file' },
-]
-
-// ─── Initial file contents ────────────────────────────────────────────────────
-const INITIAL_CONTENTS: Record<string, string> = {
-  'src/main.ts': `
-import { initSystem } from './core/system';
-import { GraphicEngine } from './engine/graphics';
-import type { SystemConfig } from './types';
-
-/**
- * Main application entry point
- * Initializes core services and mounts primary UI
- */
-const config: SystemConfig = {
-  mode: 'strict',
-  theme: 'neo-brutal',
-  debug: true,
-};
-
-
-export async function bootstrap() {
-  try {
-    // Initialize the graphic engine first
-    const engine = new GraphicEngine(config);
-    await engine.init();
-
-    // Boot core systems
-    initSystem({
-      engine,
-      ready: () => console.log('System Armed.'),
-    });
-  } catch (err) {
-    console.error('BOOTSTRAP FAILED:', err);
-  }
-}
-
-// Auto-boot on load
-bootstrap().catch(console.error);
-`.trimStart(),
-
-  'src/config.ts': `import type { DeepPartial } from './types';
-
-/** Global config defaults */
-export const DEFAULT_CONFIG = {
-  env: process.env.NODE_ENV ?? 'development',
-  port: 8765,
-  logLevel: 'info',
-  maxRetries: 3,
-} as const;
-
-export function mergeConfig<T>(base: T, override: DeepPartial<T>): T {
-  return { ...base, ...override };
-}
-`,
-
-  'src/types.ts': `/** System configuration shape */
-export interface SystemConfig {
-  mode: 'strict' | 'permissive';
-  theme: string;
-  debug: boolean;
-}
-
-export type DeepPartial<T> = {
-  [P in keyof T]?: DeepPartial<T[P]>;
-};
-
-export type EventMap = Record<string, unknown[]>;
-`,
-
-  'src/core/system.ts': `import { EventBus } from './event-bus';
-import { Scheduler } from './scheduler';
-import type { SystemConfig } from '../types';
-
-interface SystemOptions {
-  engine: unknown;
-  ready?: () => void;
-}
-
-export function initSystem(opts: SystemOptions): void {
-  const bus = new EventBus();
-  const scheduler = new Scheduler(bus);
-
-  scheduler.start();
-  opts.ready?.();
-}
-`,
-
-  'src/engine/graphics.ts': `import type { SystemConfig } from '../types';
-
-/**
- * WebGL-backed graphic engine.
- * Manages render loop, shader programs, and scene graph.
- */
-export class GraphicEngine {
-  private config: SystemConfig;
-  private gl: WebGLRenderingContext | null = null;
-  private running = false;
-
-  constructor(config: SystemConfig) {
-    this.config = config;
-  }
-
-  async init(): Promise<void> {
-    const canvas = document.createElement('canvas');
-    this.gl = canvas.getContext('webgl2');
-    if (!this.gl) throw new Error('WebGL2 not available');
-    this.running = true;
-  }
-
-  render(scene: unknown): void {
-    if (!this.running) return;
-    // TODO: implement scene graph traversal
-  }
-
-  destroy(): void {
-    this.running = false;
-    this.gl = null;
-  }
-}
-`,
-
-  'src/utils/hash.ts': `/** Fast non-cryptographic hash (FNV-1a) */
-export function fnv1a(str: string): number {
-  let hash = 0x811c9dc5;
-  for (const char of str) {
-    hash ^= char.charCodeAt(0);
-    hash = (hash * 0x01000193) >>> 0;
-  }
-  return hash;
-}
-
-export function hashFile(content: string): string {
-  return fnv1a(content).toString(16).padStart(8, '0');
-}
-`,
-
-  'src/utils/format.ts': `export function formatBytes(bytes: number): string {
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let i = 0;
-  while (bytes >= 1024 && i < units.length - 1) {
-    bytes /= 1024;
-    i++;
-  }
-  return \`\${bytes.toFixed(1)} \${units[i]}\`;
-}
-
-export function formatDate(date: Date): string {
-  return date.toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
-}
-`,
-
-  'src/utils/logger.ts': `type LogLevel = 'debug' | 'info' | 'warn' | 'error';
-
-export class Logger {
-  private prefix: string;
-  private level: LogLevel;
-
-  constructor(prefix: string, level: LogLevel = 'info') {
-    this.prefix = prefix;
-    this.level = level;
-  }
-
-  info(msg: string, ...args: unknown[]): void {
-    console.log(\`[\${this.prefix}] \${msg}\`, ...args);
-  }
-
-  warn(msg: string, ...args: unknown[]): void {
-    console.warn(\`[\${this.prefix}] \${msg}\`, ...args);
-  }
-
-  error(msg: string, ...args: unknown[]): void {
-    console.error(\`[\${this.prefix}] \${msg}\`, ...args);
-  }
-}
-`,
-
-  'package.json': `{
-  "name": "project-alpha",
-  "version": "2.1.0",
-  "type": "module",
-  "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "test": "vitest run"
-  },
-  "dependencies": {
-    "typescript": "^5.5.0"
-  }
-}
-`,
-
-  'tsconfig.json': `{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "strict": true,
-    "noImplicitAny": true,
-    "skipLibCheck": true
-  },
-  "include": ["src"]
-}
-`,
-
-  'README.md': `# Project Alpha
-
-A high-performance application built with TypeScript.
-
-## Getting Started
-
-\`\`\`bash
-pnpm install
-pnpm run dev
-\`\`\`
-
-## Architecture
-
-The project uses a layered architecture:
-- \`core/\` — Event bus, scheduler, system bootstrap
-- \`engine/\` — WebGL graphics engine
-- \`utils/\` — Shared utilities (hashing, formatting, logging)
-`,
-
-  'tests/scanner.test.ts': `import { describe, it, expect } from 'vitest';
-import { fnv1a } from '../src/utils/hash';
-
-describe('fnv1a', () => {
-  it('returns consistent hash for same input', () => {
-    expect(fnv1a('hello')).toBe(fnv1a('hello'));
-  });
-
-  it('returns different hash for different inputs', () => {
-    expect(fnv1a('hello')).not.toBe(fnv1a('world'));
-  });
-});
-`,
-
-  'src/core/scheduler.ts': `import type { EventBus } from './event-bus';
-
-export class Scheduler {
-  private bus: EventBus;
-  private running = false;
-  private frame: number | null = null;
-
-  constructor(bus: EventBus) {
-    this.bus = bus;
-  }
-
-  start(): void {
-    this.running = true;
-    this.tick();
-  }
-
-  stop(): void {
-    this.running = false;
-    if (this.frame !== null) {
-      cancelAnimationFrame(this.frame);
-    }
-  }
-
-  private tick(): void {
-    if (!this.running) return;
-    this.frame = requestAnimationFrame(() => this.tick());
-  }
-}
-`,
-
-  'src/core/event-bus.ts': `type Handler<T = unknown[]> = (...args: T extends unknown[] ? T : never) => void;
-
-export class EventBus {
-  private listeners = new Map<string, Set<Handler>>();
-
-  on(event: string, handler: Handler): void {
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, new Set());
-    }
-    this.listeners.get(event)!.add(handler);
-  }
-
-  off(event: string, handler: Handler): void {
-    this.listeners.get(event)?.delete(handler);
-  }
-
-  emit(event: string, ...args: unknown[]): void {
-    this.listeners.get(event)?.forEach(h => h(...args));
-  }
-}
-`,
-}
-
-// ─── Inspector data per file ──────────────────────────────────────────────────
+// ─── Initial file tree & contents (dynamic) ─────────────────────────────────
 const INSPECTOR_MAP: Record<string, InspectorData> = {
-  'src/main.ts': {
-    gitStatus: 'modified', complexity: 78, coverage: 85,
-    imports: [
-      { name: 'initSystem', from: './core/system' },
-      { name: 'GraphicEngine', from: './engine/graphics' },
-      { name: 'SystemConfig', from: './types' },
-    ],
-    symbols: [
-      { name: 'config', kind: 'const', line: 9, exported: false },
-      { name: 'bootstrap', kind: 'function', line: 16, exported: true },
-    ],
-    problems: [],
-  },
-  'src/engine/graphics.ts': {
-    gitStatus: 'modified', complexity: 61, coverage: 52,
-    imports: [{ name: 'SystemConfig', from: '../types' }],
-    symbols: [{ name: 'GraphicEngine', kind: 'class', line: 7, exported: true }],
-    problems: [
-      { msg: "render(): 'scene' typed 'unknown'. Prefer a concrete Scene type.", line: 24, severity: 'warn' },
-      { msg: 'TODO comment left in production code.', line: 26, severity: 'warn' },
-    ],
-  },
-  'src/core/system.ts': {
-    gitStatus: 'clean', complexity: 34, coverage: 77,
-    imports: [
-      { name: 'EventBus', from: './event-bus' },
-      { name: 'Scheduler', from: './scheduler' },
-    ],
-    symbols: [
-      { name: 'SystemOptions', kind: 'interface', line: 5, exported: false },
-      { name: 'initSystem', kind: 'function', line: 10, exported: true },
-    ],
-    problems: [],
-  },
   default: {
-    gitStatus: 'clean', complexity: 18, coverage: 90,
+    gitStatus: 'clean', complexity: 0, coverage: 0,
     imports: [], symbols: [], problems: [],
   },
 }
 
+function buildFileTreeFromIndexed(files: IndexedFile[]): FileTreeNode[] {
+  const root: FileTreeNode[] = []
+
+  files.forEach((f) => {
+    const parts = f.path.split('/')
+    let currentLevel = root
+    let currentPath = ''
+
+    parts.forEach((part, idx) => {
+      currentPath = currentPath ? `${currentPath}/${part}` : part
+      const isFile = idx === parts.length - 1
+
+      let existing = currentLevel.find((n) => n.id === currentPath)
+      if (!existing) {
+        existing = {
+          id: currentPath,
+          name: part,
+          type: isFile ? 'file' : 'folder',
+          children: isFile ? undefined : [],
+        }
+        currentLevel.push(existing)
+      }
+      if (!isFile && existing.children) {
+        currentLevel = existing.children
+      }
+    })
+  })
+
+  function sortTree(nodes: FileTreeNode[]) {
+    nodes.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'folder' ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
+    nodes.forEach((n) => {
+      if (n.children) sortTree(n.children)
+    })
+  }
+
+  sortTree(root)
+  return root
+}
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 function fileLabel(id: string) { return id.split('/').pop() ?? id }
 
@@ -566,147 +154,21 @@ function findParentId(tree: FileTreeNode[], childId: string): string | null {
   return null
 }
 
-// ─── Selection position helper ───────────────────────────────────────────────
-interface SelectionState {
-  text: string
-  startLine: number
-  endLine: number
-  hintX: number   // viewport X for hint button
-  hintY: number   // viewport Y for hint button
-}
-
-// ─── CodeEditor component ─────────────────────────────────────────────────────
-interface CodeEditorProps {
-  content: string
-  lang: string
-  onChange: (v: string) => void
-  onSave: () => void
-  onSelection?: (sel: SelectionState | null) => void
-}
-
-function CodeEditor({ content, lang, onChange, onSave, onSelection }: CodeEditorProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const preRef      = useRef<HTMLPreElement>(null)
-  const lineNumRef  = useRef<HTMLDivElement>(null)
-
-  const lines     = content.split('\n')
-  const lineCount = lines.length
-
-  const highlighted = useMemo(() => highlightCode(content, lang), [content, lang])
-
-  const syncScroll = useCallback(() => {
-    const ta  = textareaRef.current
-    const pre = preRef.current
-    const ln  = lineNumRef.current
-    if (!ta) return
-    if (pre) { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft }
-    if (ln)  ln.scrollTop = ta.scrollTop
-  }, [])
-
-  const handleKeyDown = useCallback((e: ReactKBEvent<HTMLTextAreaElement>) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-      e.preventDefault(); onSave(); return
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault()
-      const ta    = textareaRef.current!
-      const start = ta.selectionStart
-      const end   = ta.selectionEnd
-      const next  = content.slice(0, start) + '  ' + content.slice(end)
-      onChange(next)
-      requestAnimationFrame(() => {
-        ta.selectionStart = ta.selectionEnd = start + 2
-      })
-    }
-    // Clear selection hint on Escape
-    if (e.key === 'Escape') onSelection?.(null)
-  }, [content, onChange, onSave, onSelection])
-
-  // ── Selection tracking ────────────────────────────────────────────────────
-  const computeSelection = useCallback(() => {
-    const ta = textareaRef.current
-    if (!ta || !onSelection) return
-    const { selectionStart, selectionEnd, value } = ta
-    if (selectionStart === selectionEnd) {
-      onSelection(null)
-      return
-    }
-    const selectedText = value.slice(selectionStart, selectionEnd).trim()
-    if (!selectedText || selectedText.length < 2) { onSelection(null); return }
-
-    // Compute line numbers
-    const beforeSel  = value.slice(0, selectionStart)
-    const startLine  = (beforeSel.match(/\n/g) ?? []).length + 1
-    const selContent = value.slice(selectionStart, selectionEnd)
-    const endLine    = startLine + (selContent.match(/\n/g) ?? []).length
-
-    // Hint position: use textarea's getBoundingClientRect + selection coords
-    // We approximate Y using line height * startLine
-    const rect = ta.getBoundingClientRect()
-    const lineH = 13 * 1.6 // font-size * line-height
-    const hintX = rect.left + rect.width * 0.5
-    const hintY = rect.top + (startLine - 1) * lineH + 16 - ta.scrollTop
-
-    onSelection({ text: selectedText, startLine, endLine, hintX, hintY })
-  }, [onSelection])
-
-  // Re-sync on content change (pre doesn't scroll itself)
-  useEffect(() => { syncScroll() }, [content, syncScroll])
-
-  return (
-    <div className="flex h-full bg-[#1E1E1E] overflow-hidden">
-      {/* Line numbers */}
-      <div
-        ref={lineNumRef}
-        aria-hidden
-        className="flex-shrink-0 w-10 bg-[#1E1E1E] overflow-hidden select-none"
-        style={{ paddingTop: '16px' }}
-      >
-        {Array.from({ length: lineCount }, (_, i) => (
-          <div
-            key={i}
-            className="text-right pr-3 font-mono text-[13px] text-[#5A5A5A]"
-            style={{ lineHeight: '1.6', height: 'calc(13px * 1.6)' }}
-          >
-            {i + 1}
-          </div>
-        ))}
-      </div>
-
-      {/* Code area */}
-      <div className="flex-1 relative overflow-hidden">
-        {/* Syntax-highlighted backdrop */}
-        <pre
-          ref={preRef}
-          aria-hidden
-          className="absolute inset-0 m-0 font-mono text-[13px] text-[#D4D4D4] pointer-events-none overflow-hidden whitespace-pre"
-          style={{ lineHeight: '1.6', padding: '16px 16px 16px 0' }}
-          dangerouslySetInnerHTML={{ __html: highlighted + '\n' }}
-        />
-        {/* Editable textarea (transparent text, visible caret) */}
-        <textarea
-          ref={textareaRef}
-          value={content}
-          onChange={e => onChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onMouseUp={computeSelection}
-          onKeyUp={computeSelection}
-          onScroll={syncScroll}
-          className="absolute inset-0 bg-transparent resize-none outline-none font-mono text-[13px] whitespace-pre overflow-auto"
-          style={{
-            lineHeight: '1.6',
-            padding: '16px 16px 16px 0',
-            color: 'transparent',
-            caretColor: '#AEAFAD',
-          }}
-          spellCheck={false}
-          autoCorrect="off"
-          autoCapitalize="off"
-          autoComplete="off"
-        />
-      </div>
-    </div>
-  )
+function lineDelta(before: string, after: string) {
+  const oldLines = before.split('\n')
+  const newLines = after.split('\n')
+  let prefix = 0
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < oldLines.length - prefix
+    && suffix < newLines.length - prefix
+    && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) suffix += 1
+  return {
+    addedLines: Math.max(0, newLines.length - prefix - suffix),
+    deletedLines: Math.max(0, oldLines.length - prefix - suffix),
+  }
 }
 
 // ─── Main ExplorerPage ────────────────────────────────────────────────────────
@@ -715,29 +177,132 @@ type CtxMenuState = { x: number; y: number; node: FileTreeNode } | null
 
 export function ExplorerPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { project, stats, indexedFiles, triggerReindex } = useProject()
+  const editorPreferences = useEditorPreferences()
+  const rootPath = project?.type === 'folder' ? project.path : undefined
+
+  const trackExplorerChange = useCallback((
+    action: string,
+    query: string,
+    resultPreview: string,
+    metadata?: Record<string, unknown>,
+  ) => {
+    if (!rootPath) return
+    void recordBackendHistory({
+      rootPath,
+      assetType: 'explorer',
+      action,
+      query,
+      resultPreview,
+      model: 'code-explorer',
+      provider: 'local',
+      status: 'success',
+      metadata,
+    }).catch(() => undefined)
+  }, [rootPath])
+
   // ── File system state ──────────────────────────────────────────────────────
-  const [fileTree, setFileTree]       = useState<FileTreeNode[]>(INITIAL_TREE)
-  const [fileContents, setFileContents] = useState<Record<string, string>>(() => {
-    const stored = localStorage.getItem('explorer-contents')
-    return stored ? { ...INITIAL_CONTENTS, ...JSON.parse(stored) } : INITIAL_CONTENTS
+  const [fileTree, setFileTree] = useProjectScopedState<FileTreeNode[]>(
+    'explorer.file-tree',
+    () => buildFileTreeFromIndexed(indexedFiles),
+  )
+  const [fileContents, setFileContents] = useProjectScopedState<Record<string, string>>('explorer.file-contents', () => {
+    const contentsMap: Record<string, string> = {}
+    indexedFiles.forEach((f) => {
+      contentsMap[f.path] = f.content
+    })
+    return contentsMap
   })
-  const [unsaved, setUnsaved]         = useState<Set<string>>(new Set())
+  const [savedEdits, setSavedEdits] = useProjectScopedState<Record<string, string>>('explorer.saved-edits', {})
+  const [unsavedIds, setUnsavedIds] = useProjectScopedState<string[]>('explorer.unsaved-files', [])
+  const unsaved = useMemo(() => new Set(unsavedIds), [unsavedIds])
+  const setUnsaved = useCallback((updater: SetStateAction<Set<string>>) => {
+    setUnsavedIds((previous) => {
+      const previousSet = new Set(previous)
+      const next = typeof updater === 'function'
+        ? updater(previousSet)
+        : updater
+      return [...next]
+    })
+  }, [setUnsavedIds])
+  const savedContentsRef = useRef<Record<string, string>>({ ...fileContents })
+  const fileContentsRef = useRef(fileContents)
+
+  useEffect(() => {
+    fileContentsRef.current = fileContents
+  }, [fileContents])
+
+  useEffect(() => {
+    savedContentsRef.current = {}
+  }, [project?.path])
 
   // ── Editor state ───────────────────────────────────────────────────────────
-  const [openTabs, setOpenTabs]     = useState(['src/main.ts'])
-  const [activeTab, setActiveTab]   = useState('src/main.ts')
+  const [openTabs, setOpenTabs] = useProjectScopedState<string[]>('explorer.open-tabs', () => (indexedFiles[0] ? [indexedFiles[0].path] : []))
+  const [activeTab, setActiveTab] = useProjectScopedState('explorer.active-tab', () => indexedFiles[0]?.path || '')
+  const [isRetryingIndex, setIsRetryingIndex] = useState(false)
+
+  const retryIndex = useCallback(async () => {
+    setIsRetryingIndex(true)
+    try {
+      await triggerReindex()
+    } catch {
+      // The shared project status exposes the error state. Keep this action
+      // non-throwing so an unavailable local API cannot break Explorer.
+    } finally {
+      setIsRetryingIndex(false)
+    }
+  }, [triggerReindex])
+
+  // Sync state when indexedFiles change
+  useEffect(() => {
+    if (indexedFiles.length > 0) {
+      const tree = buildFileTreeFromIndexed(indexedFiles)
+      setFileTree((previous) => previous.length ? previous : tree)
+
+      const contentsMap: Record<string, string> = {}
+      indexedFiles.forEach((f) => {
+        contentsMap[f.path] = f.content
+      })
+      setFileContents((previous) => {
+        // Restore explicit local saves without letting an old indexed buffer
+        // mask fresh source returned by the backend.
+        const next = { ...contentsMap, ...savedEdits }
+        Object.entries(previous).forEach(([path, value]) => {
+          if (!(path in contentsMap) || unsavedIds.includes(path)) next[path] = value
+        })
+        return next
+      })
+      savedContentsRef.current = { ...contentsMap, ...savedContentsRef.current, ...savedEdits }
+
+      const currentContents = fileContentsRef.current
+      const isKnownActiveTab = Boolean(activeTab && (contentsMap[activeTab] !== undefined || currentContents[activeTab] !== undefined))
+      if (!isKnownActiveTab) {
+        setActiveTab(indexedFiles[0].path)
+        setOpenTabs((previous) => {
+          const valid = previous.filter((path) => contentsMap[path] !== undefined || currentContents[path] !== undefined)
+          return valid.length ? valid : [indexedFiles[0].path]
+        })
+      }
+    }
+  }, [activeTab, indexedFiles, savedEdits, setActiveTab, setFileContents, setFileTree, setOpenTabs, unsavedIds])
 
   // ── Panel layout (resizable) ───────────────────────────────────────────────
-  const [treeWidth, treeHandle]   = useResize(220, 120, 440, 'right')
-  const [inspWidth, inspHandle]   = useResize(260, 160, 500, 'left')
-  const [btmHeight, btmHandle]    = useResize(190, 80, 420, 'up')
+  const [treeWidth, setTreeWidth] = useProjectScopedState('explorer.tree-width', 220)
+  const [inspWidth, setInspWidth] = useProjectScopedState('explorer.inspector-width', 260)
+  const [btmHeight, setBtmHeight] = useProjectScopedState('explorer.bottom-height', 190)
+  const [, treeHandle] = useResize(220, 120, 440, 'right', { value: treeWidth, onChange: setTreeWidth })
+  const [, inspHandle] = useResize(260, 160, 500, 'left', { value: inspWidth, onChange: setInspWidth })
+  const [, btmHandle] = useResize(190, 80, 420, 'up', { value: btmHeight, onChange: setBtmHeight })
 
   // ── UI state ───────────────────────────────────────────────────────────────
-  const [bottomTab, setBottomTab]       = useState<BottomTab>('terminal')
-  const [inspOpen, setInspOpen]         = useState(true)
-  const [bottomOpen, setBottomOpen]     = useState(true)
-  const [searchOpen, setSearchOpen]     = useState(false)
-  const [searchQuery, setSearchQuery]   = useState('')
+  const [bottomTab, setBottomTab] = useProjectScopedState<BottomTab>('explorer.bottom-tab', 'terminal')
+  const [inspOpen, setInspOpen] = useProjectScopedState('explorer.inspector-open', () => window.matchMedia('(min-width: 1024px)').matches)
+  const [bottomOpen, setBottomOpen] = useProjectScopedState('explorer.bottom-open', false)
+  const [mobileTreeOpen, setMobileTreeOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useProjectScopedState('explorer.search-open', false)
+  const [searchQuery, setSearchQuery] = useProjectScopedState('explorer.search-query', '')
+  const [matchCursor, setMatchCursor] = useState(0)
 
   // ── Context menu ───────────────────────────────────────────────────────────
   const [ctxMenu, setCtxMenu] = useState<CtxMenuState>(null)
@@ -754,30 +319,104 @@ export function ExplorerPage() {
   // ── Code selection + AI explain state ────────────────────────────────────
   const [codeSelection, setCodeSelection]     = useState<SelectionState | null>(null)
   const { current: explainMsg, history: explainHistory, isStreaming: explainStreaming,
-          explain, dismissCurrent, clearHistory } = useCodeExplain()
+          explain, dismissCurrent } = useCodeExplain()
   const [showExplain, setShowExplain]           = useState(false)
+  const [explainLevel, setExplainLevel]         = useState<AudienceLevel>(() => getChatSettings().audienceLevel ?? 'mid')
   const inspectorScrollRef                      = useRef<HTMLDivElement>(null)
+
+  const changeExplainLevel = useCallback((level: AudienceLevel) => {
+    setExplainLevel(level)
+    saveAudienceLevel(level)
+  }, [])
 
   // ── Search ref ─────────────────────────────────────────────────────────────
   const searchRef = useRef<HTMLInputElement>(null)
 
   // ── Derived ────────────────────────────────────────────────────────────────
   const content   = fileContents[activeTab] ?? ''
+  const findMatches = useMemo(() => {
+    if (!searchOpen || !searchQuery) return []
+    const escaped = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return Array.from(content.matchAll(new RegExp(escaped, 'gi')), match => ({
+      start: match.index, end: match.index + match[0].length,
+    }))
+  }, [content, searchOpen, searchQuery])
+  const matchIndex = Math.min(matchCursor, Math.max(0, findMatches.length - 1))
+  const nextMatch = (direction: number) => {
+    if (findMatches.length) setMatchCursor((matchIndex + direction + findMatches.length) % findMatches.length)
+  }
+  const updateFindQuery = (value: string) => {
+    setMatchCursor(0)
+    setSearchQuery(value)
+  }
   const lang      = getLang(activeTab)
-  const inspector = INSPECTOR_MAP[activeTab] ?? INSPECTOR_MAP['default']
+  const hasActiveFileContent = Boolean(activeTab) && Object.prototype.hasOwnProperty.call(fileContents, activeTab)
+  const isIndexing = stats.indexingStatus === 'indexing' || isRetryingIndex
+
+  const activeIndexedFile = useMemo(
+    () => indexedFiles.find((f) => f.path === activeTab),
+    [indexedFiles, activeTab]
+  )
+
+  const inspector = useMemo<InspectorData>(() => {
+    if (activeIndexedFile) {
+      return {
+        gitStatus: 'clean',
+        complexity: activeIndexedFile.lineCount > 150 ? 78 : activeIndexedFile.lineCount > 60 ? 45 : 20,
+        coverage: 85,
+        imports: activeIndexedFile.imports.map((imp) => ({
+          name: imp.split('/').pop() || imp,
+          from: imp,
+        })),
+        symbols: activeIndexedFile.symbols.map((s) => ({
+          name: s.name,
+          kind: s.kind as SymbolKind,
+          line: s.line,
+          exported: s.exported,
+        })),
+        problems: [],
+      }
+    }
+    return INSPECTOR_MAP[activeTab] ?? INSPECTOR_MAP['default']
+  }, [activeIndexedFile, activeTab])
+
   const totalProblems = Object.values(INSPECTOR_MAP).reduce((s, d) => s + d.problems.length, 0)
 
   // ─── Save to localStorage ──────────────────────────────────────────────────
   const save = useCallback((id = activeTab, data = fileContents) => {
-    localStorage.setItem('explorer-contents', JSON.stringify(data))
     setUnsaved(prev => { const s = new Set(prev); s.delete(id); return s })
-  }, [activeTab, fileContents])
+    const savedContent = data[id] ?? ''
+    const previousContent = savedContentsRef.current[id] ?? ''
+    const delta = lineDelta(previousContent, savedContent)
+    savedContentsRef.current[id] = savedContent
+    setSavedEdits(previous => ({ ...previous, [id]: savedContent }))
+    trackExplorerChange(
+      'file_save',
+      `Save ${id}`,
+      `Saved browser draft for ${id} (+${delta.addedLines}/-${delta.deletedLines} changed lines).`,
+      { path: id, lines: savedContent.split('\n').length, characters: savedContent.length, ...delta },
+    )
+  }, [activeTab, fileContents, setSavedEdits, trackExplorerChange])
 
   // ─── Open file ─────────────────────────────────────────────────────────────
   const openFile = useCallback((id: string) => {
     setActiveTab(id)
-    if (!openTabs.includes(id)) setOpenTabs(p => [...p, id])
-  }, [openTabs])
+    setOpenTabs(prev => prev.includes(id) ? prev : [...prev, id])
+    setInspOpen(true)
+  }, [])
+
+  // Graph navigation and report citations carry an indexed path in router state.
+  const requestedSource = location.state as { filePath?: unknown; line?: unknown; endLine?: unknown } | null
+  const requestedLine = requestedSource?.line
+  const requestedEnd = requestedSource?.endLine
+  const sourceJump = requestedSource?.filePath === activeTab && typeof requestedLine === 'number' && Number.isSafeInteger(requestedLine) && requestedLine > 0
+    ? { key: location.key, line: requestedLine, endLine: typeof requestedEnd === 'number' && Number.isSafeInteger(requestedEnd) && requestedEnd >= requestedLine ? requestedEnd : undefined }
+    : undefined
+  useEffect(() => {
+    const filePath = (location.state as { filePath?: unknown } | null)?.filePath
+    if (typeof filePath !== 'string' || !indexedFiles.some((file) => file.path === filePath)) return
+    openFile(filePath)
+  }, [indexedFiles, location.key, location.state, openFile])
 
   // ─── Close tab ─────────────────────────────────────────────────────────────
   const closeTab = useCallback((id: string, e: React.MouseEvent) => {
@@ -803,10 +442,17 @@ export function ExplorerPage() {
     setFileTree(t => insertNode(t, parentId, node))
     if (creatingType === 'file') {
       setFileContents(prev => ({ ...prev, [id]: '' }))
+      savedContentsRef.current[id] = ''
       openFile(id)
     }
+    trackExplorerChange(
+      creatingType === 'file' ? 'file_create' : 'folder_create',
+      `Create ${id}`,
+      `Created ${creatingType} ${id}.`,
+      { path: id, itemType: creatingType, parentPath: parentId },
+    )
     setCreatingIn(null); setNewName('')
-  }, [newName, creatingIn, creatingType, openFile])
+  }, [newName, creatingIn, creatingType, openFile, trackExplorerChange])
 
   // ─── CRUD: Rename ──────────────────────────────────────────────────────────
   const commitRename = useCallback(() => {
@@ -814,6 +460,7 @@ export function ExplorerPage() {
     const oldId  = renamingId
     const parent = findParentId(fileTree, oldId)
     const newId  = parent ? `${parent}/${renameValue.trim()}` : renameValue.trim()
+    if (oldId === newId) { setRenamingId(null); return }
     setFileTree(t => renameNode(t, oldId, renameValue.trim(), newId))
     // Migrate content
     setFileContents(prev => {
@@ -821,19 +468,44 @@ export function ExplorerPage() {
       if (oldId in next) { next[newId] = next[oldId]; delete next[oldId] }
       return next
     })
+    if (oldId in savedContentsRef.current) {
+      savedContentsRef.current[newId] = savedContentsRef.current[oldId]
+      delete savedContentsRef.current[oldId]
+    }
+    setSavedEdits(previous => {
+      if (!Object.prototype.hasOwnProperty.call(previous, oldId)) return previous
+      const next = { ...previous, [newId]: previous[oldId] }
+      delete next[oldId]
+      return next
+    })
     // Migrate tabs
     setOpenTabs(prev => prev.map(t => t === oldId ? newId : t))
     if (activeTab === oldId) setActiveTab(newId)
+    trackExplorerChange('item_rename', `Rename ${oldId}`, `Renamed ${oldId} to ${newId}.`, { oldPath: oldId, newPath: newId })
     setRenamingId(null); setRenameValue('')
-  }, [renameValue, renamingId, fileTree, activeTab])
+  }, [renameValue, renamingId, fileTree, activeTab, setSavedEdits, trackExplorerChange])
 
   // ─── CRUD: Delete ──────────────────────────────────────────────────────────
   const deleteItem = useCallback((id: string) => {
+    const itemType = Object.prototype.hasOwnProperty.call(fileContents, id) ? 'file' : 'folder'
     setFileTree(t => deleteNode(t, id))
     setFileContents(prev => { const n = {...prev}; delete n[id]; return n })
+    setSavedEdits(previous => {
+      if (!Object.prototype.hasOwnProperty.call(previous, id)) return previous
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+    delete savedContentsRef.current[id]
     setOpenTabs(prev => prev.filter(t => t !== id))
     if (activeTab === id) setActiveTab(openTabs.filter(t => t !== id)[0] ?? '')
-  }, [activeTab, openTabs])
+    trackExplorerChange(
+      itemType === 'file' ? 'file_delete' : 'folder_delete',
+      `Delete ${id}`,
+      `Deleted ${itemType} ${id} from the Explorer workspace.`,
+      { path: id, itemType },
+    )
+  }, [activeTab, fileContents, openTabs, setSavedEdits, trackExplorerChange])
 
   // ─── Context menu actions ──────────────────────────────────────────────────
   const buildCtxItems = (node: FileTreeNode) => {
@@ -880,10 +552,11 @@ export function ExplorerPage() {
       file:      activeTab,
       startLine: codeSelection.startLine,
       endLine:   codeSelection.endLine,
+      audienceLevel: explainLevel,
     })
     // Scroll inspector to top so user sees the AI panel
     setTimeout(() => inspectorScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }), 100)
-  }, [codeSelection, explain, lang, activeTab])
+  }, [codeSelection, explain, explainLevel, lang, activeTab])
 
   // ─── Open explanation in Overview chat ─────────────────────────────────────
   const handleOpenInChat = useCallback((msg: ExplainMessage) => {
@@ -918,19 +591,18 @@ export function ExplorerPage() {
 
   // ─── Render ────────────────────────────────────────────────────────────────
   return (
-    <AppShell topbarBreadcrumb={['Project Alpha', ...activeTab.split('/')]}>
-      <div className="flex h-full overflow-hidden" style={{ minHeight: 0 }}>
+    <AppShell topbarBreadcrumb={[project?.name ?? 'Project', ...activeTab.split('/')]}>
+      <div className="relative flex h-full min-h-0 overflow-hidden bg-paper-bright">
 
         {/* ── File Tree Panel ────────────────────────────────────────────────── */}
         <div
-          className="flex-shrink-0 border-r-2 border-ink flex flex-col bg-paper overflow-hidden"
+          id="explorer-file-tree"
+          className={`${mobileTreeOpen ? 'absolute inset-y-10 left-0 z-20 flex shadow-lg' : 'hidden'} max-w-[calc(100%-16px)] shrink-0 flex-col overflow-hidden border-r border-outline bg-paper lg:static lg:flex lg:shadow-none`}
           style={{ width: treeWidth, minHeight: 0 }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-3 py-2 border-b-2 border-ink flex-shrink-0">
-            <span className="font-mono text-[11px] font-semibold tracking-widest uppercase text-ink">
-              Explorer
-            </span>
+          <div className="flex shrink-0 items-center justify-between border-b border-outline bg-paper-bright px-3 py-2">
+            <h1 className="font-heading text-base font-bold">Explorer</h1>
             <div className="flex items-center gap-0.5">
               <button
                 title="New File"
@@ -946,19 +618,29 @@ export function ExplorerPage() {
               >
                 <FolderPlus size={12} className="text-ink-dim" />
               </button>
-              <button title="Refresh" className="w-6 h-6 flex items-center justify-center hover:bg-paper-dim">
-                <RefreshCw size={11} className="text-ink-dim" />
+              <button
+                title="Re-index Project"
+                onClick={retryIndex}
+                disabled={isIndexing}
+                className="w-6 h-6 flex items-center justify-center hover:bg-paper-dim transition-colors disabled:cursor-wait disabled:opacity-50"
+              >
+                <RefreshCw size={11} className={`text-ink-dim hover:text-ink ${isIndexing ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
-          <div className="px-3 py-1.5 border-b border-paper-muted flex-shrink-0">
-            <span className="font-mono text-[10px] tracking-widest uppercase text-ink-muted">Project Alpha</span>
+          <div className="px-3 py-1.5 border-b border-paper-muted flex-shrink-0 bg-paper-bright flex items-center justify-between">
+            <span className="font-mono text-[10px] font-bold tracking-wider uppercase text-ink truncate">
+              {project?.name ?? 'Workspace'}
+            </span>
+            <span className="font-mono text-[9px] text-ink-muted">
+              {indexedFiles.length} file{indexedFiles.length !== 1 ? 's' : ''}
+            </span>
           </div>
           <div className="flex-1 overflow-y-auto min-h-0">
             <FileTree
               nodes={fileTree}
               selectedId={activeTab}
-              onSelect={node => openFile(node.id)}
+              onSelect={node => { openFile(node.id); setMobileTreeOpen(false) }}
               onContextMenu={(node, e) => setCtxMenu({ x: e.clientX, y: e.clientY, node })}
               renamingId={renamingId}
               renameValue={renameValue}
@@ -971,6 +653,7 @@ export function ExplorerPage() {
               onNewNameChange={setNewName}
               onNewNameCommit={commitNewItem}
               onNewNameCancel={() => { setCreatingIn(null); setNewName('') }}
+              onTriggerCreateRoot={(t) => { setCreatingIn(''); setCreatingType(t); setNewName('') }}
             />
           </div>
         </div>
@@ -978,18 +661,24 @@ export function ExplorerPage() {
         {/* ── Drag handle: tree ──────────────────────────────────────────────── */}
         <div
           ref={treeHandle}
-          className="w-1 flex-shrink-0 bg-transparent hover:bg-accent-blue cursor-col-resize transition-colors group z-10"
+          className="z-10 hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-accent-blue lg:block"
           style={{ borderRight: '1px solid transparent' }}
         >
           <div className="w-full h-full group-hover:bg-accent-blue transition-colors" />
         </div>
 
         {/* ── Editor column ──────────────────────────────────────────────────── */}
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden border-r-2 border-ink">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-outline bg-paper-bright px-2 lg:hidden">
+            <button type="button" className="btn btn-outline px-2 py-1 text-xs" aria-controls="explorer-file-tree" aria-expanded={mobileTreeOpen}
+              onClick={() => { setMobileTreeOpen(open => !open); setInspOpen(false) }}>Files</button>
+            <button type="button" className="btn btn-outline ml-auto px-2 py-1 text-xs" aria-controls="explorer-inspector" aria-expanded={inspOpen}
+              onClick={() => { setInspOpen(open => !open); setMobileTreeOpen(false) }}>Inspector</button>
+          </div>
 
           {/* Tab bar */}
           <div
-            className="flex items-center border-b-2 border-ink bg-paper flex-shrink-0 overflow-x-auto"
+            className="flex shrink-0 items-center overflow-x-auto border-b border-outline bg-paper"
             style={{ scrollbarWidth: 'none' }}
           >
             {openTabs.map(tabId => {
@@ -1007,10 +696,10 @@ export function ExplorerPage() {
                   id={`editor-tab-${tabId.replace(/[^a-z0-9]/gi, '-')}`}
                   onClick={() => { setActiveTab(tabId) }}
                   className={`
-                    group flex items-center gap-1.5 px-4 py-2.5 border-r border-ink flex-shrink-0
+                    group flex shrink-0 items-center gap-1.5 border-r border-outline px-3 py-2.5
                     font-mono text-[11px] font-medium transition-colors
                     ${isActive
-                      ? 'bg-[#1E1E1E] text-[#D4D4D4] border-b-2 border-b-[#007ACC] -mb-[2px]'
+                      ? 'border-b-2 border-b-accent-signal bg-paper-bright text-ink'
                       : 'bg-paper text-ink-dim hover:bg-paper-dim'
                     }
                   `}
@@ -1031,7 +720,7 @@ export function ExplorerPage() {
             <div className="ml-auto flex items-center gap-1 px-2 flex-shrink-0">
               {unsaved.has(activeTab) && (
                 <button
-                  title="Save (Ctrl+S)"
+                  title="Save browser draft (Ctrl+S)"
                   onClick={() => save()}
                   className="w-7 h-7 flex items-center justify-center hover:bg-paper-dim text-accent-yellow"
                 >
@@ -1045,37 +734,42 @@ export function ExplorerPage() {
               >
                 <Search size={13} className="text-ink-dim" />
               </button>
-              <button title="Split editor" className="w-7 h-7 flex items-center justify-center hover:bg-paper-dim">
-                <SplitSquareHorizontal size={13} className="text-ink-dim" />
-              </button>
             </div>
           </div>
 
           {/* Search bar */}
           {searchOpen && (
-            <div className="flex items-center gap-2 px-3 py-2 border-b border-[#333] bg-[#1E1E1E] flex-shrink-0 animate-fadein">
-              <Search size={12} className="text-[#6A9955] flex-shrink-0" />
+            <div className="flex shrink-0 items-center gap-2 border-b border-outline bg-paper-dim px-3 py-2">
+              <Search size={12} className="shrink-0 text-ink-muted" />
               <input
                 ref={searchRef}
                 type="text"
                 value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
+                onChange={e => updateFindQuery(e.target.value)}
                 placeholder="Find in file…"
-                className="flex-1 bg-transparent font-mono text-[12px] text-[#D4D4D4] outline-none placeholder:text-[#6A9955]"
-                onKeyDown={e => { if (e.key === 'Escape') { setSearchOpen(false); setSearchQuery('') } }}
+                className="min-w-0 flex-1 bg-transparent font-mono text-xs text-ink outline-none placeholder:text-ink-muted"
+                onKeyDown={event => {
+                  if (event.key === 'Enter') { event.preventDefault(); nextMatch(event.shiftKey ? -1 : 1) }
+                  if (event.key === 'Escape') { setSearchOpen(false); updateFindQuery('') }
+                }}
               />
-              <button onClick={() => { setSearchOpen(false); setSearchQuery('') }}>
-                <X size={12} className="text-[#6A9955] hover:text-[#D4D4D4]" />
+              <span role="status" className="shrink-0 font-mono text-xs text-ink-muted">
+                {searchQuery ? (findMatches.length ? (matchIndex + 1) + ' of ' + findMatches.length : '0 matches') : ''}
+              </span>
+              <button type="button" onClick={() => nextMatch(-1)} disabled={!findMatches.length} aria-label="Previous match">↑</button>
+              <button type="button" onClick={() => nextMatch(1)} disabled={!findMatches.length} aria-label="Next match">↓</button>
+              <button onClick={() => { setSearchOpen(false); updateFindQuery('') }} aria-label="Close find in file">
+                <X size={12} className="text-ink-muted hover:text-ink" />
               </button>
             </div>
           )}
 
           {/* Breadcrumb */}
-          <div className="flex items-center gap-1 px-3 py-1 border-b border-[#333] bg-[#1E1E1E] flex-shrink-0 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-outline bg-paper-bright px-3 py-1.5" style={{ scrollbarWidth: 'none' }}>
             {activeTab.split('/').map((seg, i, arr) => (
               <span key={i} className="flex items-center gap-1 flex-shrink-0">
                 {i > 0 && <ChevronRight size={10} className="text-[#555]" />}
-                <span className={`font-mono text-[11px] ${i === arr.length - 1 ? 'text-[#D4D4D4]' : 'text-[#666]'}`}>
+                <span className={`font-mono text-[11px] ${i === arr.length - 1 ? 'text-ink' : 'text-ink-muted'}`}>
                   {seg}
                 </span>
               </span>
@@ -1084,18 +778,47 @@ export function ExplorerPage() {
 
           {/* Code editor */}
           <div className="flex-1 overflow-hidden min-h-0">
-            {activeTab ? (
+            {hasActiveFileContent ? (
               <CodeEditor
                 key={activeTab}
                 content={content}
                 lang={lang}
+                preferences={editorPreferences}
                 onChange={val => handleEdit(activeTab, val)}
                 onSave={() => save()}
                 onSelection={setCodeSelection}
+                sourceJump={sourceJump}
+                findMatch={findMatches[matchIndex]}
               />
             ) : (
-              <div className="h-full bg-[#1E1E1E] flex items-center justify-center">
-                <span className="font-mono text-[13px] text-[#555]">Select a file to edit</span>
+              <div className="flex h-full items-center justify-center bg-paper-bright px-6 text-center">
+                <div className="max-w-sm">
+                  <p className="text-sm text-ink-muted">
+                    {isIndexing
+                      ? 'Loading project source…'
+                      : stats.indexingStatus === 'error'
+                        ? 'Project source could not be loaded.'
+                        : indexedFiles.length === 0
+                          ? 'No indexed files are available for this project.'
+                          : 'Select a file to edit'}
+                  </p>
+                  {project && (stats.indexingStatus === 'error' || indexedFiles.length === 0) && (
+                    <button
+                      type="button"
+                      onClick={retryIndex}
+                      disabled={isIndexing}
+                      className="mt-4 inline-flex items-center gap-2 border border-[#6A9955] px-3 py-2 font-mono text-[11px] text-[#B5CEA8] transition-colors hover:bg-[#2D3B2D] disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <RefreshCw size={12} className={isIndexing ? 'animate-spin' : ''} />
+                      {isIndexing ? 'Loading source…' : 'Reload project files'}
+                    </button>
+                  )}
+                  {stats.indexingStatus === 'error' && (
+                    <p className="mt-3 font-mono text-[10px] leading-relaxed text-[#6A9955]">
+                      Ensure the local RAG service is running, then reload the project files.
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1210,20 +933,21 @@ export function ExplorerPage() {
         {inspOpen && (
           <div
             ref={inspHandle}
-            className="w-1 flex-shrink-0 bg-transparent hover:bg-accent-blue cursor-col-resize transition-colors"
+            className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-accent-blue lg:block"
           />
         )}
 
         {/* ── Inspector Panel ────────────────────────────────────────────────── */}
         {inspOpen ? (
           <div
-            className="flex-shrink-0 flex flex-col bg-paper overflow-hidden"
+            id="explorer-inspector"
+            className="absolute inset-y-10 right-0 z-20 flex max-w-[calc(100%-16px)] shrink-0 flex-col overflow-hidden border-l border-outline bg-paper-bright shadow-lg lg:static lg:shadow-none"
             style={{ width: inspWidth, minHeight: 0 }}
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-4 py-2.5 border-b-2 border-ink flex-shrink-0">
+            <div className="flex shrink-0 items-center justify-between border-b border-outline px-3 py-2">
               <div className="flex items-center gap-2">
-                <span className="font-mono text-[11px] font-semibold tracking-widest uppercase text-ink">Inspector</span>
+                <h2 className="font-heading text-base font-bold">Inspector</h2>
                 {(explainMsg || explainHistory.length > 0) && (
                   <button
                     onClick={() => setShowExplain(s => !s)}
@@ -1241,7 +965,7 @@ export function ExplorerPage() {
                   </button>
                 )}
               </div>
-              <button onClick={() => setInspOpen(false)} className="w-6 h-6 flex items-center justify-center hover:bg-paper-dim">
+              <button onClick={() => setInspOpen(false)} className="icon-button" aria-label="Close inspector">
                 <PanelRight size={12} className="text-ink-dim" />
               </button>
             </div>
@@ -1252,6 +976,8 @@ export function ExplorerPage() {
                 current={explainMsg}
                 history={explainHistory}
                 isStreaming={explainStreaming}
+                audienceLevel={explainLevel}
+                onAudienceChange={changeExplainLevel}
                 onDismiss={() => { setShowExplain(false); dismissCurrent() }}
                 onReExplain={req => explain(req)}
                 onOpenInChat={handleOpenInChat}
@@ -1328,13 +1054,19 @@ export function ExplorerPage() {
                     Imports ({inspector.imports.length})
                   </p>
                   {inspector.imports.map((imp, i) => (
-                    <div key={i} className="flex items-start gap-1.5 py-1 hover:bg-paper-dim px-1 -mx-1 cursor-pointer group">
+                    <button
+                      key={i}
+                      onClick={() => fileContents[imp.from] !== undefined && openFile(imp.from)}
+                      disabled={fileContents[imp.from] === undefined}
+                      title={fileContents[imp.from] !== undefined ? `Open ${imp.from}` : 'External dependency'}
+                      className="flex items-start gap-1.5 py-1 hover:bg-paper-dim px-1 -mx-1 cursor-pointer group w-full text-left disabled:cursor-default disabled:hover:bg-transparent"
+                    >
                       <ArrowRight size={11} className="text-ink-muted mt-0.5 flex-shrink-0 group-hover:text-ink" />
                       <div className="min-w-0">
                         <span className="font-mono text-[11px] text-ink block truncate">{imp.name}</span>
                         <span className="font-mono text-[10px] text-ink-muted truncate block">{imp.from}</span>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}
@@ -1346,14 +1078,23 @@ export function ExplorerPage() {
                     Symbols ({inspector.symbols.length})
                   </p>
                   {inspector.symbols.map((sym, i) => (
-                    <div key={i} className="flex items-center gap-2 py-1.5 hover:bg-paper-dim px-1 -mx-1 cursor-pointer group" title={`Ln ${sym.line}`}>
+                    <button
+                      key={i}
+                      onClick={() => {
+                        setSearchQuery(sym.name)
+                        setSearchOpen(true)
+                        setTimeout(() => searchRef.current?.focus(), 50)
+                      }}
+                      className="flex items-center gap-2 py-1.5 hover:bg-paper-dim px-1 -mx-1 cursor-pointer group w-full text-left"
+                      title={`Find ${sym.name} (line ${sym.line})`}
+                    >
                       <span className="flex-shrink-0 w-4 flex items-center justify-center">{kindIcon(sym.kind)}</span>
                       <span className="font-mono text-[11px] text-ink flex-1 truncate">{sym.name}</span>
                       {sym.exported && (
                         <span className="font-mono text-[9px] text-[#4EC9B0] border border-[#4EC9B0] px-1 flex-shrink-0">exp</span>
                       )}
                       <span className="font-mono text-[10px] text-ink-muted flex-shrink-0 opacity-0 group-hover:opacity-100">:{sym.line}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}
@@ -1380,7 +1121,7 @@ export function ExplorerPage() {
         ) : (
           /* Collapsed inspector */
           <button
-            className="w-8 flex-shrink-0 border-l-2 border-ink bg-paper flex items-center justify-center hover:bg-paper-dim transition-colors"
+            className="hidden w-8 shrink-0 items-center justify-center border-l border-outline bg-paper transition-colors hover:bg-paper-dim lg:flex"
             onClick={() => setInspOpen(true)}
             title="Open Inspector"
           >
@@ -1406,6 +1147,8 @@ export function ExplorerPage() {
           x={codeSelection.hintX}
           y={codeSelection.hintY}
           lineCount={codeSelection.endLine - codeSelection.startLine + 1}
+          audienceLevel={explainLevel}
+          onAudienceChange={changeExplainLevel}
           onExplain={handleExplain}
           onDismiss={() => setCodeSelection(null)}
         />

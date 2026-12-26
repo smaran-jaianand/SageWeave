@@ -3,45 +3,43 @@
  * ══════════════════════════════════════════════════════════════════════════════
  * WebSocket server on ws://localhost:8766
  * Each connection spawns your default local shell (PowerShell on Windows,
- * bash/zsh on Unix). Input/output is piped through the socket so the
- * browser's xterm.js gets a real interactive terminal.
+ * bash/zsh on Unix). The browser connects to the shell's standard streams.
  *
  * Usage:
- *   cd apps/terminal-server && npm install && node index.mjs
+ *   pnpm --filter terminal-server start
  *
  * Protocol (JSON over WebSocket):
  *   Client → Server:  { type: 'input',  data: string }
- *                     { type: 'resize', cols: number, rows: number }
  *   Server → Client:  { type: 'output', data: string }
  * ══════════════════════════════════════════════════════════════════════════════
  */
 
 import { WebSocketServer } from 'ws'
-import { spawn }           from 'child_process'
-import os                  from 'os'
-import path                from 'path'
+import { spawn } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-const PORT    = 8766
-const HOST    = '127.0.0.1'   // localhost-only for security
-const ORIGIN  = 'http://localhost:5173'  // allow Vite dev server
+const PORT = Number(process.env.SAGEWEAVE_TERMINAL_PORT || 8766)
+const HOST = '127.0.0.1'
 
 // ─── Shell selection ──────────────────────────────────────────────────────────
-function getShell() {
-  const platform = os.platform()
-  if (platform === 'win32') {
-    // Prefer PowerShell 7 (pwsh) if available, fall back to Windows PowerShell
+function getShell(workspacePath) {
+  const cwd = workspacePath && path.isAbsolute(workspacePath) && statSync(workspacePath, { throwIfNoEntry: false })?.isDirectory()
+    ? workspacePath
+    : os.homedir()
+  if (process.platform === 'win32') {
+    const pwshPath = process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe')
     return {
-      cmd:  process.env.COMSPEC?.includes('powershell') ? process.env.COMSPEC
-              : (process.env.ProgramFiles ? `${process.env.ProgramFiles}\\PowerShell\\7\\pwsh.exe` : null)
-              ?? 'powershell.exe',
-      args: ['-NoLogo', '-NoExit'],
-      cwd:  process.env.USERPROFILE ?? process.cwd(),
+      cmd: pwshPath && existsSync(pwshPath) ? pwshPath : 'powershell.exe',
+      args: ['-NoLogo', '-NoProfile', '-NoExit', '-Command', '-'],
+      cwd,
     }
   }
   return {
     cmd:  process.env.SHELL ?? '/bin/bash',
     args: ['--login'],
-    cwd:  process.env.HOME ?? process.cwd(),
+    cwd,
   }
 }
 
@@ -66,17 +64,16 @@ console.log(`  Waiting for browser connections…`)
 
 let connectionCount = 0
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, request) => {
   connectionCount++
   const id = connectionCount
   console.log(`\x1b[36m→ Client #${id} connected\x1b[0m`)
 
-  const { cmd, args, cwd } = getShell()
-  console.log(`  Shell: ${cmd} ${args.join(' ')}  (cwd: ${cwd})`)
-
   // Spawn shell
   let shell
   try {
+    const workspacePath = new URL(request.url, `http://${HOST}`).searchParams.get('cwd')
+    const { cmd, args, cwd } = getShell(workspacePath)
     shell = spawn(cmd, args, {
       cwd,
       env: {
@@ -85,7 +82,7 @@ wss.on('connection', (ws) => {
         COLORTERM: 'truecolor',
         FORCE_COLOR: '1',
       },
-      windowsHide: false,
+      windowsHide: true,
     })
   } catch (err) {
     const msg = `\r\n\x1b[31mFailed to spawn shell: ${err.message}\x1b[0m\r\n`
@@ -111,34 +108,18 @@ wss.on('connection', (ws) => {
 
   shell.on('error', (err) => {
     send(`\r\n\x1b[31m[Shell error: ${err.message}]\x1b[0m\r\n`)
+    ws.close()
   })
+  shell.stdin.on('error', () => ws.close())
 
   // Messages from browser
   ws.on('message', (raw) => {
     let msg
     try { msg = JSON.parse(raw.toString()) } catch { return }
 
-    if (msg.type === 'input') {
-      try { shell.stdin.write(msg.data) } catch { /* shell may have closed */ }
-    }
-
-    if (msg.type === 'resize') {
-      // child_process doesn't natively support PTY resize, but we store
-      // the dimensions so future implementations with node-pty can use them.
-      // (node-pty: shell.resize(msg.cols, msg.rows))
-    }
-
-    if (msg.type === 'write_file') {
-      // Optional: write file content to disk from the editor
-      if (msg.path && typeof msg.content === 'string') {
-        import('fs').then(({ writeFile }) => {
-          const abs = path.isAbsolute(msg.path) ? msg.path : path.join(cwd, msg.path)
-          writeFile(abs, msg.content, 'utf8', (err) => {
-            if (err) send(`\r\n\x1b[31m[Write error: ${err.message}]\x1b[0m\r\n`)
-            else     send(`\r\n\x1b[32m[Saved: ${abs}]\x1b[0m\r\n`)
-          })
-        })
-      }
+    if (msg?.type === 'input' && typeof msg.data === 'string' && shell.stdin.writable) {
+      // xterm sends CR for Enter. A piped shell reads LF-terminated lines.
+      shell.stdin.write(msg.data.replace(/\r\n?/g, '\n'))
     }
   })
 
